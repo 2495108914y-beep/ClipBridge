@@ -1,0 +1,11 @@
+CBU1
+product=clipbridge
+track=stable
+target=windows-x64
+version=1.7.0
+build=10700
+published=1797443026
+expires=1798566226
+size=7908864
+sha256=4e5d1f4333b9c869bfb6a05cf37bb2159e7c68ff8ae1323bd14340a1a700ccbc
+sig=MEUCIBrw6QO3Fyi6e1Idz97vedJdMgwfAAd6b_sZhCSP4uH7AiEAyrQrVdjSUuI8Zc-dRgn-g5Z5-ZtfKO7qnR2HVaRHrkI

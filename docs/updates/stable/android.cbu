@@ -1,0 +1,11 @@
+CBU1
+product=clipbridge
+track=stable
+target=android
+version=1.7.0
+build=8
+published=1797443026
+expires=1798566226
+size=340987
+sha256=3ed12cdac5a9696b9ae4ceb54f744eabcfdd0f40b9479f83e58cc460a6a5b53e
+sig=MEQCIB6xZI3Q_Pxl_4qnSfh5xhpZNdNTlC_jUAQ8k53BgfntAiBiyOHaKz3OyuIRt8YNIgIaUah5J4bOzIPjPApkqYyFMA
