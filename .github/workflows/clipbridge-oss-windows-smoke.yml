@@ -102,7 +102,7 @@ jobs:
           ./oss-source/tools/build-windows.ps1 -Go (Join-Path $sdk "go/bin/go.exe") -IsolatedNativeTests
           $head = (git rev-parse HEAD).Trim()
           if ($head -ne $env:GITHUB_SHA) { throw "unexpected build commit" }
-          "commit=$head" | Set-Content oss-source/dist/SOURCE_REVISION.txt
+          "commit=$head" | Set-Content -LiteralPath (Join-Path $env:GITHUB_WORKSPACE 'oss-source/dist/SOURCE_REVISION.txt')
       - name: Preserve unsigned build and notices
         uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
         with:
