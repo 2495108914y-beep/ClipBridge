@@ -1,0 +1,57 @@
+<manifest xmlns:android="http://schemas.android.com/apk/res/android"
+    package="app.clipbridge" android:versionCode="11" android:versionName="1.8.3">
+    <uses-sdk android:minSdkVersion="26" android:targetSdkVersion="35" />
+    <uses-permission android:name="android.permission.INTERNET" />
+    <uses-permission android:name="android.permission.CHANGE_NETWORK_STATE" />
+    <uses-permission android:name="android.permission.FOREGROUND_SERVICE" />
+    <uses-permission android:name="android.permission.FOREGROUND_SERVICE_CONNECTED_DEVICE" />
+    <uses-permission android:name="android.permission.POST_NOTIFICATIONS" />
+    <uses-permission android:name="android.permission.CAMERA" />
+    <uses-permission android:name="android.permission.RECEIVE_BOOT_COMPLETED" />
+    <uses-permission android:name="android.permission.FOREGROUND_SERVICE_MEDIA_PLAYBACK" />
+    <uses-permission android:name="android.permission.WAKE_LOCK" />
+    <uses-permission android:name="android.permission.REQUEST_INSTALL_PACKAGES" />
+    <queries><intent><action android:name="android.content.pm.action.CONFIRM_INSTALL"/></intent></queries>
+    <uses-feature android:name="android.hardware.camera" android:required="false" />
+    <uses-feature android:name="android.hardware.camera.autofocus" android:required="false" />
+    <application android:label="@string/app" android:icon="@drawable/icon"
+        android:theme="@style/App" android:allowBackup="false" android:usesCleartextTraffic="false"
+        android:fullBackupContent="false" android:supportsRtl="true">
+        <activity android:name=".MainActivity" android:launchMode="singleTask" android:exported="true"
+            android:windowSoftInputMode="adjustResize">
+            <intent-filter>
+                <action android:name="android.intent.action.MAIN" />
+                <category android:name="android.intent.category.LAUNCHER" />
+            </intent-filter>
+            <intent-filter>
+                <action android:name="android.intent.action.SEND" />
+                <category android:name="android.intent.category.DEFAULT" />
+                <data android:mimeType="text/plain" />
+            </intent-filter>
+            <intent-filter>
+                <action android:name="android.intent.action.VIEW" />
+                <category android:name="android.intent.category.DEFAULT" />
+                <category android:name="android.intent.category.BROWSABLE" />
+                <data android:scheme="clipbridge" />
+            </intent-filter>
+        </activity>
+        <activity android:name=".ScanActivity" android:exported="false"/>
+        <activity android:name=".HistoryActivity" android:exported="false"/>
+        <activity android:name=".SettingsActivity" android:exported="false"/>
+        <activity android:name=".UpdateActivity" android:exported="false"/>
+        <receiver android:name="app.clipbridge.update.InstallResultReceiver" android:exported="false"/>
+        <activity android:name=".QuickFileActivity" android:exported="false"
+            android:theme="@style/QuickSend" android:excludeFromRecents="true" android:taskAffinity="" />
+        <receiver android:name=".BootReceiver" android:exported="false">
+            <intent-filter><action android:name="android.intent.action.BOOT_COMPLETED"/></intent-filter>
+        </receiver>
+        <activity android:name=".QuickSendActivity" android:exported="false"
+            android:theme="@style/QuickSend" android:noHistory="true"
+            android:excludeFromRecents="true" android:launchMode="singleTop"
+            android:taskAffinity="" />
+        <service android:name=".SyncService" android:exported="false"
+            android:foregroundServiceType="connectedDevice" />
+        <service android:name=".AudioPlaybackService" android:exported="false"
+            android:foregroundServiceType="mediaPlayback" />
+    </application>
+</manifest>

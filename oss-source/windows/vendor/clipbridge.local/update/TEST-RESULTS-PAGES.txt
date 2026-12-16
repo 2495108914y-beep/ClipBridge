@@ -1,0 +1,50 @@
+=== RUN   TestSignaturesVersionsExpiryAndFloor
+=== RUN   TestSignaturesVersionsExpiryAndFloor/mutated_byte
+=== RUN   TestSignaturesVersionsExpiryAndFloor/updates_are_not_generic_downloads
+=== RUN   TestSignaturesVersionsExpiryAndFloor/version_already_installed
+=== RUN   TestSignaturesVersionsExpiryAndFloor/version_lower_than_installed
+=== RUN   TestSignaturesVersionsExpiryAndFloor/bad_leading_zero
+=== RUN   TestSignaturesVersionsExpiryAndFloor/duplicate_field
+=== RUN   TestSignaturesVersionsExpiryAndFloor/CRLF
+=== RUN   TestSignaturesVersionsExpiryAndFloor/expiration
+=== RUN   TestSignaturesVersionsExpiryAndFloor/published_too_far_ahead
+=== RUN   TestSignaturesVersionsExpiryAndFloor/feed_advertised_earlier
+=== RUN   TestSignaturesVersionsExpiryAndFloor/signed_conflict_for_same_build
+=== RUN   TestSignaturesVersionsExpiryAndFloor/oversized_metadata
+=== RUN   TestSignaturesVersionsExpiryAndFloor/signed_Windows_package_cannot_substitute_Android
+--- PASS: TestSignaturesVersionsExpiryAndFloor (0.00s)
+    --- PASS: TestSignaturesVersionsExpiryAndFloor/mutated_byte (0.00s)
+    --- PASS: TestSignaturesVersionsExpiryAndFloor/updates_are_not_generic_downloads (0.00s)
+    --- PASS: TestSignaturesVersionsExpiryAndFloor/version_already_installed (0.00s)
+    --- PASS: TestSignaturesVersionsExpiryAndFloor/version_lower_than_installed (0.00s)
+    --- PASS: TestSignaturesVersionsExpiryAndFloor/bad_leading_zero (0.00s)
+    --- PASS: TestSignaturesVersionsExpiryAndFloor/duplicate_field (0.00s)
+    --- PASS: TestSignaturesVersionsExpiryAndFloor/CRLF (0.00s)
+    --- PASS: TestSignaturesVersionsExpiryAndFloor/expiration (0.00s)
+    --- PASS: TestSignaturesVersionsExpiryAndFloor/published_too_far_ahead (0.00s)
+    --- PASS: TestSignaturesVersionsExpiryAndFloor/feed_advertised_earlier (0.00s)
+    --- PASS: TestSignaturesVersionsExpiryAndFloor/signed_conflict_for_same_build (0.00s)
+    --- PASS: TestSignaturesVersionsExpiryAndFloor/oversized_metadata (0.00s)
+    --- PASS: TestSignaturesVersionsExpiryAndFloor/signed_Windows_package_cannot_substitute_Android (0.00s)
+=== RUN   TestTLSNoRedirectSizeFailureCleanupAndNormalStage
+--- PASS: TestTLSNoRedirectSizeFailureCleanupAndNormalStage (0.02s)
+=== RUN   TestProjectPagesBaseKeepsBothRequestsUnderFixedPrefix
+--- PASS: TestProjectPagesBaseKeepsBothRequestsUnderFixedPrefix (0.01s)
+PASS
+ok  	clipbridge.local/update	0.033s
+?   	clipbridge.local/update/cmd/cbucheck	[no test files]
+Verified OK
+VERIFIED windows-x64 1.7.0 build=1070000 bytes=37 sha256=27f140f531dafb2f5f0e655cf680de4acaebfa35957bb5a69c5bc718a6b38f26
+JVM VERIFIED windows-x64 build=1070000 sha256=27f140f531dafb2f5f0e655cf680de4acaebfa35957bb5a69c5bc718a6b38f26
+Verified OK
+VERIFIED android 1.7.0 build=1070000 bytes=37 sha256=27f140f531dafb2f5f0e655cf680de4acaebfa35957bb5a69c5bc718a6b38f26
+JVM VERIFIED android build=1070000 sha256=27f140f531dafb2f5f0e655cf680de4acaebfa35957bb5a69c5bc718a6b38f26
+PASS OpenSSL signature -> Go + JVM verifier (both platforms); metadata, rollback, expiration, and byte-length negatives
+JVM HTTPS positive pass
+JVM HTTPS positive-prefixed pass
+JVM HTTPS positive-trailing-slash pass
+JVM HTTPS redirect pass
+JVM HTTPS modified pass
+JVM HTTPS cookie isolation pass
+JVM HTTPS cancel-before-connect pass
+PASS Android SDK35 compile and D8 min-api 26

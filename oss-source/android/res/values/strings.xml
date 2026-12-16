@@ -1,0 +1,23 @@
+<resources>
+    <string name="app">剪桥</string>
+    <style name="App" parent="android:style/Theme.Material.NoActionBar">
+        <item name="android:colorAccent">#79EAD2</item>
+        <item name="android:windowBackground">#0B1320</item>
+        <item name="android:statusBarColor">#0B1320</item>
+        <item name="android:navigationBarColor">#0B1320</item>
+        <item name="android:fontFamily">sans</item>
+        <item name="android:windowActionModeOverlay">true</item>
+        <item name="android:alertDialogTheme">@style/Dialog</item>
+    </style>
+    <style name="QuickSend" parent="@style/App">
+        <item name="android:windowIsTranslucent">true</item>
+        <item name="android:windowBackground">@android:color/transparent</item>
+        <item name="android:windowAnimationStyle">@null</item>
+        <item name="android:backgroundDimEnabled">false</item>
+        <item name="android:windowDisablePreview">true</item>
+    </style>
+    <style name="Dialog" parent="android:style/Theme.Material.Dialog.Alert">
+        <item name="android:colorAccent">#79EAD2</item>
+        <item name="android:colorBackground">#151F32</item>
+    </style>
+</resources>

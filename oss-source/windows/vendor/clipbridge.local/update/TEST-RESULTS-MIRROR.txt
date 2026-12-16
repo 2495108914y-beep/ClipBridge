@@ -1,0 +1,93 @@
+=== RUN   TestNormalizeMirrorFixedHTTPS
+--- PASS: TestNormalizeMirrorFixedHTTPS (0.00s)
+=== RUN   TestMirrorFallbackNeverHidesIdentityOrIntegrity
+=== RUN   TestMirrorFallbackNeverHidesIdentityOrIntegrity/direct
+=== RUN   TestMirrorFallbackNeverHidesIdentityOrIntegrity/preferred
+=== RUN   TestMirrorFallbackNeverHidesIdentityOrIntegrity/metadata404
+=== RUN   TestMirrorFallbackNeverHidesIdentityOrIntegrity/asset_missing
+=== RUN   TestMirrorFallbackNeverHidesIdentityOrIntegrity/asset_altered
+=== RUN   TestMirrorFallbackNeverHidesIdentityOrIntegrity/asset_truncated
+=== RUN   TestMirrorFallbackNeverHidesIdentityOrIntegrity/bad_signature
+=== RUN   TestMirrorFallbackNeverHidesIdentityOrIntegrity/rollback
+=== RUN   TestMirrorFallbackNeverHidesIdentityOrIntegrity/redirect
+=== RUN   TestMirrorFallbackNeverHidesIdentityOrIntegrity/auth_denied
+=== RUN   TestMirrorFallbackNeverHidesIdentityOrIntegrity/offline
+=== RUN   TestMirrorFallbackNeverHidesIdentityOrIntegrity/officialStageNoPingPong
+=== RUN   TestMirrorFallbackNeverHidesIdentityOrIntegrity/untrusted_TLS_cert_must_not_fall_back
+2026/12/17 01:41:55 http: TLS handshake error from 127.0.0.1:57556: remote error: tls: bad certificate
+--- PASS: TestMirrorFallbackNeverHidesIdentityOrIntegrity (0.04s)
+    --- PASS: TestMirrorFallbackNeverHidesIdentityOrIntegrity/direct (0.01s)
+    --- PASS: TestMirrorFallbackNeverHidesIdentityOrIntegrity/preferred (0.00s)
+    --- PASS: TestMirrorFallbackNeverHidesIdentityOrIntegrity/metadata404 (0.00s)
+    --- PASS: TestMirrorFallbackNeverHidesIdentityOrIntegrity/asset_missing (0.00s)
+    --- PASS: TestMirrorFallbackNeverHidesIdentityOrIntegrity/asset_altered (0.00s)
+    --- PASS: TestMirrorFallbackNeverHidesIdentityOrIntegrity/asset_truncated (0.00s)
+    --- PASS: TestMirrorFallbackNeverHidesIdentityOrIntegrity/bad_signature (0.00s)
+    --- PASS: TestMirrorFallbackNeverHidesIdentityOrIntegrity/rollback (0.00s)
+    --- PASS: TestMirrorFallbackNeverHidesIdentityOrIntegrity/redirect (0.00s)
+    --- PASS: TestMirrorFallbackNeverHidesIdentityOrIntegrity/auth_denied (0.00s)
+    --- PASS: TestMirrorFallbackNeverHidesIdentityOrIntegrity/offline (0.00s)
+    --- PASS: TestMirrorFallbackNeverHidesIdentityOrIntegrity/officialStageNoPingPong (0.00s)
+    --- PASS: TestMirrorFallbackNeverHidesIdentityOrIntegrity/untrusted_TLS_cert_must_not_fall_back (0.02s)
+=== RUN   TestSignaturesVersionsExpiryAndFloor
+=== RUN   TestSignaturesVersionsExpiryAndFloor/mutated_byte
+=== RUN   TestSignaturesVersionsExpiryAndFloor/updates_are_not_generic_downloads
+=== RUN   TestSignaturesVersionsExpiryAndFloor/version_already_installed
+=== RUN   TestSignaturesVersionsExpiryAndFloor/version_lower_than_installed
+=== RUN   TestSignaturesVersionsExpiryAndFloor/bad_leading_zero
+=== RUN   TestSignaturesVersionsExpiryAndFloor/duplicate_field
+=== RUN   TestSignaturesVersionsExpiryAndFloor/CRLF
+=== RUN   TestSignaturesVersionsExpiryAndFloor/expiration
+=== RUN   TestSignaturesVersionsExpiryAndFloor/published_too_far_ahead
+=== RUN   TestSignaturesVersionsExpiryAndFloor/feed_advertised_earlier
+=== RUN   TestSignaturesVersionsExpiryAndFloor/signed_conflict_for_same_build
+=== RUN   TestSignaturesVersionsExpiryAndFloor/oversized_metadata
+=== RUN   TestSignaturesVersionsExpiryAndFloor/signed_Windows_package_cannot_substitute_Android
+--- PASS: TestSignaturesVersionsExpiryAndFloor (0.00s)
+    --- PASS: TestSignaturesVersionsExpiryAndFloor/mutated_byte (0.00s)
+    --- PASS: TestSignaturesVersionsExpiryAndFloor/updates_are_not_generic_downloads (0.00s)
+    --- PASS: TestSignaturesVersionsExpiryAndFloor/version_already_installed (0.00s)
+    --- PASS: TestSignaturesVersionsExpiryAndFloor/version_lower_than_installed (0.00s)
+    --- PASS: TestSignaturesVersionsExpiryAndFloor/bad_leading_zero (0.00s)
+    --- PASS: TestSignaturesVersionsExpiryAndFloor/duplicate_field (0.00s)
+    --- PASS: TestSignaturesVersionsExpiryAndFloor/CRLF (0.00s)
+    --- PASS: TestSignaturesVersionsExpiryAndFloor/expiration (0.00s)
+    --- PASS: TestSignaturesVersionsExpiryAndFloor/published_too_far_ahead (0.00s)
+    --- PASS: TestSignaturesVersionsExpiryAndFloor/feed_advertised_earlier (0.00s)
+    --- PASS: TestSignaturesVersionsExpiryAndFloor/signed_conflict_for_same_build (0.00s)
+    --- PASS: TestSignaturesVersionsExpiryAndFloor/oversized_metadata (0.00s)
+    --- PASS: TestSignaturesVersionsExpiryAndFloor/signed_Windows_package_cannot_substitute_Android (0.00s)
+=== RUN   TestTLSNoRedirectSizeFailureCleanupAndNormalStage
+--- PASS: TestTLSNoRedirectSizeFailureCleanupAndNormalStage (0.01s)
+=== RUN   TestProjectPagesBaseKeepsBothRequestsUnderFixedPrefix
+--- PASS: TestProjectPagesBaseKeepsBothRequestsUnderFixedPrefix (0.00s)
+PASS
+ok  	clipbridge.local/update	0.068s
+?   	clipbridge.local/update/cmd/cbucheck	[no test files]
+Verified OK
+VERIFIED windows-x64 1.7.0 build=1070000 bytes=37 sha256=27f140f531dafb2f5f0e655cf680de4acaebfa35957bb5a69c5bc718a6b38f26
+JVM VERIFIED windows-x64 build=1070000 sha256=27f140f531dafb2f5f0e655cf680de4acaebfa35957bb5a69c5bc718a6b38f26
+Verified OK
+VERIFIED android 1.7.0 build=1070000 bytes=37 sha256=27f140f531dafb2f5f0e655cf680de4acaebfa35957bb5a69c5bc718a6b38f26
+JVM VERIFIED android build=1070000 sha256=27f140f531dafb2f5f0e655cf680de4acaebfa35957bb5a69c5bc718a6b38f26
+PASS OpenSSL signature -> Go + JVM verifier (both platforms); metadata, rollback, expiration, and byte-length negatives
+JVM HTTPS positive pass
+JVM HTTPS positive-prefixed pass
+JVM HTTPS positive-trailing-slash pass
+JVM HTTPS redirect pass
+JVM HTTPS modified pass
+JVM HTTPS cookie isolation pass
+JVM HTTPS cancel-before-connect pass
+JVM routed direct pass
+JVM routed preferred pass
+JVM routed missing-meta pass
+JVM routed missing-asset pass
+JVM routed no-pingpong pass
+JVM routed offline pass
+JVM routed auth pass
+JVM routed redirect pass
+JVM routed tampered-meta pass
+JVM routed tampered-asset pass
+JVM routed truncated-asset pass
+JVM routed certificate pass
+PASS Windows amd64 go vet + standalone Android SDK35 compile/D8 min-api 26

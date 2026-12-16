@@ -1,0 +1,4 @@
+ClipBridge for Android includes ZXing core 3.5.3 (https://github.com/zxing/zxing).
+Copyright 2007–2024 ZXing authors. Licensed under the Apache License, Version 2.0.
+The Apache License is reproduced in LICENSE-ZXing.txt.
+ZXing is used only for on-device QR code decoding.

@@ -1,0 +1,17 @@
+=== RUN   TestCopiesSelectedBytesAndNeverDeletesOriginal
+--- PASS: TestCopiesSelectedBytesAndNeverDeletesOriginal (0.00s)
+=== RUN   TestExistingOrAliasedDestinationRejected
+--- PASS: TestExistingOrAliasedDestinationRejected (0.00s)
+=== RUN   TestLocatorCommitFailureKeepsBoth
+--- PASS: TestLocatorCommitFailureKeepsBoth (0.00s)
+=== RUN   TestNativeValidationHookBlocks
+--- PASS: TestNativeValidationHookBlocks (0.00s)
+=== RUN   TestNativeCreateHookAndNewKnownFileRejectCommit
+--- PASS: TestNativeCreateHookAndNewKnownFileRejectCommit (0.00s)
+=== RUN   TestWindowsCandidatePathsDoNotNormalizeUnsafeAliases
+--- PASS: TestWindowsCandidatePathsDoNotNormalizeUnsafeAliases (0.00s)
+=== RUN   TestVersionedLocationDefaultCompatibilityAndCorruption
+--- PASS: TestVersionedLocationDefaultCompatibilityAndCorruption (0.00s)
+PASS
+ok  	clipbridge.local/dataroot	0.005s
+PASS Windows amd64 go vet and test PE cross-link; Windows APIs not executed

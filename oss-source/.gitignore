@@ -1,0 +1,12 @@
+/dist/
+/windows/rsrc_windows_amd64.syso
+/android/.build/
+*.apk
+*.exe
+*.aab
+*.jks
+*.keystore
+*.p12
+*.pem
+*.key
+*.pass

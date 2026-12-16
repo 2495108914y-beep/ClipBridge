@@ -1,0 +1,4 @@
+archive=ClipBridge-1.8.3-OSS-Source-Draft.zip
+sha256=a710ab5f29740e0d88df2676b0339e239f3398e85ea9278503786bb8e8edcda9
+source_inputs_commit=349a3f744acc0f75fcb6753e30794acc9324faef
+source_inventory_sha256=c70c238e948b0750f9f58f653791c7b92d020b3a4bb3f1f6dfbc896f87634579

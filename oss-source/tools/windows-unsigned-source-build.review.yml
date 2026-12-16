@@ -1,0 +1,35 @@
+name: Windows verified unsigned source build
+on:
+  workflow_dispatch:
+permissions:
+  contents: read
+jobs:
+  build:
+    runs-on: windows-2025
+    timeout-minutes: 20
+    steps:
+      - name: Check out exact source revision
+        uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683 # v4.2.2
+        with:
+          persist-credentials: false
+      - name: Verify pinned Go and build from source
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = "Stop"
+          $zip = Join-Path $env:RUNNER_TEMP "cb-go1.26.12.zip"
+          $sdk = Join-Path $env:RUNNER_TEMP "cb-go1.26.12"
+          Invoke-WebRequest "https://go.dev/dl/go1.26.12.windows-amd64.zip" -OutFile $zip
+          $expected = "9c7ccefaccc9865cc5493fb02f6eddc053d45acbc6e86f30ab6c400613d7fcf4"
+          if ((Get-FileHash -LiteralPath $zip -Algorithm SHA256).Hash -ine $expected) { throw "Go toolchain checksum mismatch" }
+          Expand-Archive -LiteralPath $zip -DestinationPath $sdk
+          ./tools/build-windows.ps1 -Go (Join-Path $sdk "go/bin/go.exe") -IsolatedNativeTests
+          $head = (git rev-parse HEAD).Trim()
+          if ($head -ne $env:GITHUB_SHA) { throw "unexpected build commit" }
+          "commit=$head" | Set-Content dist/SOURCE_REVISION.txt
+      - name: Preserve unsigned build and notices
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
+        with:
+          name: clipbridge-windows-unsigned-source-build
+          path: dist/
+          if-no-files-found: error
+          retention-days: 5
