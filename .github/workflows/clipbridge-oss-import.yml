@@ -1,0 +1,137 @@
+name: Materialize the reviewed ClipBridge OSS source
+on:
+  push:
+    branches: [oss/mit-signing-prep]
+    paths: [.github/workflows/clipbridge-oss-import.yml]
+permissions:
+  contents: write
+concurrency:
+  group: clipbridge-oss-import-oss-mit-signing-prep
+  cancel-in-progress: false
+
+jobs:
+  materialize:
+    if: github.event_name == 'push' && github.repository == '2495108914y-beep/ClipBridge' && github.ref == 'refs/heads/oss/mit-signing-prep' && !github.event.deleted && !github.event.forced
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    env:
+      TARGET: refs/heads/oss/mit-signing-prep
+      TRIGGER_SHA: ${{ github.sha }}
+      ARCHIVE: ClipBridge-1.8.3-OSS-Source-Draft.zip
+    steps:
+      - name: Check out the immutable push commit
+        uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683 # v4.2.2
+        with:
+          ref: ${{ github.sha }}
+          fetch-depth: 2
+          persist-credentials: true # the job-scoped GITHUB_TOKEN, only for compare-and-swap to this branch
+          submodules: false
+          lfs: false
+      - name: Verify pinned source and materialize one new directory
+        shell: bash
+        run: |
+          set -euo pipefail
+          [[ "$GITHUB_REPOSITORY" == '2495108914y-beep/ClipBridge' && "$GITHUB_REF" == "$TARGET" && "$GITHUB_EVENT_NAME" == push ]]
+          [[ "$(git rev-parse HEAD)" == "$TRIGGER_SHA" ]]
+          case "$(git remote get-url --push origin)" in
+            https://github.com/2495108914y-beep/ClipBridge|https://github.com/2495108914y-beep/ClipBridge.git) ;;
+            *) exit 1 ;;
+          esac
+          work='.github/workflows/clipbridge-oss-import.yml'
+          [[ "$(git diff-tree --no-commit-id --name-only --diff-filter=A -r HEAD^ HEAD -- "$work")" == "$work" ]]
+          [[ "$(git cat-file -t "HEAD^:$ARCHIVE")" == blob ]]
+          [[ -z "$(git status --porcelain=v1 --untracked-files=all)" ]]
+          [[ "$(git ls-remote --exit-code origin "$TARGET" | cut -f1)" == "$TRIGGER_SHA" ]]
+          python3 -I - <<'PY'
+          import hashlib
+          import os
+          import re
+          import stat
+          import subprocess
+          import zipfile
+          from pathlib import Path
+
+          pkg = Path(os.environ["ARCHIVE"])
+          dst = Path("oss-source")
+          if os.path.lexists(dst) or subprocess.check_output(["git", "ls-files", "--", str(dst)]):
+              raise SystemExit("oss-source already exists; refusing to change it")
+          if pkg.is_symlink() or not pkg.is_file() or pkg.stat().st_size != 937029:
+              raise SystemExit("exact checked-in archive is missing or changed")
+          digest = hashlib.sha256(pkg.read_bytes()).hexdigest()
+          if digest != "a710ab5f29740e0d88df2676b0339e239f3398e85ea9278503786bb8e8edcda9":
+              raise SystemExit("unexpected archive SHA-256")
+          workflow = ".github/workflows/windows-unsigned-source-build.yml"
+          archived_ci = "tools/windows-unsigned-source-build.review.yml"
+          allowed_roots = set("windows android android-update update data-root tools notices".split())
+          allowed_files = set(".gitignore LICENSE README.md THIRD_PARTY_NOTICES.md CODE_SIGNING_POLICY_DRAFT.md SOURCE_AUDIT.md".split())
+          deny = re.compile(r"\.(?:pem|p12|key|keystore|exe|apk|db|bin|zip|dll|so|syso|aar|jar|pass|tmp)$", re.I)
+          portable = re.compile(r"[A-Za-z0-9_.+-]+(?:/[A-Za-z0-9_.+-]+)*")
+          data = {}
+          seen = set()
+          casefold = set()
+          inventory = []
+          with zipfile.ZipFile(pkg) as source:
+              members = sorted(source.infolist(), key=lambda i: i.filename)
+              if len(members) != 262 or sum(i.file_size for i in members) != 4336550:
+                  raise SystemExit("unexpected number or size of archive members")
+              for item in members:
+                  name = item.filename
+                  parts = name.split("/")
+                  if (name != item.orig_filename or len(name) > 225 or not portable.fullmatch(name)
+                      or any(x in {".", ".."} or x.endswith(".") for x in parts)
+                      or item.create_system != 3
+                      or not stat.S_ISREG(item.external_attr >> 16)
+                      or item.flag_bits & 1 or item.file_size > 1000000
+                      or deny.search(name) or name.casefold() in seen):
+                      raise SystemExit("unsafe or duplicate archive member")
+                  seen.add(name.casefold())
+                  if name == workflow:
+                      target = archived_ci  # source evidence, inert, not a GitHub workflow
+                  elif name in allowed_files or (len(parts) > 1 and parts[0] in allowed_roots
+                          and all(not x.startswith(".") for x in parts)):
+                      target = name
+                  else:
+                      raise SystemExit("archive member outside explicit allowlist")
+                  if target.casefold() in casefold:
+                      raise SystemExit("archive target collision")
+                  casefold.add(target.casefold())
+                  content = source.read(item)
+                  data[target] = (content, (item.external_attr >> 16) & 0o111 != 0)
+                  inventory.append(f"{hashlib.sha256(content).hexdigest()}  {name}\n")
+          if hashlib.sha256("".join(inventory).encode("ascii")).hexdigest() != "c70c238e948b0750f9f58f653791c7b92d020b3a4bb3f1f6dfbc896f87634579":
+              raise SystemExit("entry inventory hash mismatch")
+          if Path("LICENSE").is_symlink() or Path("LICENSE").read_bytes() != data["LICENSE"][0]:
+              raise SystemExit("existing project LICENSE differs from reviewed archive")
+          for f in data:
+              for parent in Path(f).parents:
+                  if str(parent).casefold() in casefold:
+                      raise SystemExit("file/parent collision")
+          data["SOURCE_IMPORT.txt"] = (f"archive={pkg.name}\nsha256={digest}\nsource_inputs_commit={os.environ['TRIGGER_SHA']}\nsource_inventory_sha256=c70c238e948b0750f9f58f653791c7b92d020b3a4bb3f1f6dfbc896f87634579\n".encode("ascii"), False)
+          dst.mkdir()
+          for name, (content, executable) in sorted(data.items()):
+              path = dst / name
+              path.parent.mkdir(parents=True, exist_ok=True)
+              with path.open("xb") as f:
+                  f.write(content)
+              if executable:
+                  path.chmod(0o755)
+          subprocess.run(["git", "-c", "core.autocrlf=false", "add", "-f", "--", "oss-source"], check=True)
+          staged = set(subprocess.check_output(["git", "diff", "--cached", "--name-only", "-z"]).rstrip(b"\0").split(b"\0"))
+          expected = {(dst / name).as_posix().encode("ascii") for name in data}
+          if staged != expected:
+              raise SystemExit("unexpected staged paths")
+          for name, (content, _) in data.items():
+              got = subprocess.check_output(["git", "show", ":" + (dst / name).as_posix()])
+              if got != content:
+                  raise SystemExit("a repository filter changed approved source bytes")
+          PY
+      - name: Commit source only to the guarded branch
+        shell: bash
+        run: |
+          set -euo pipefail
+          [[ "$(git ls-remote --exit-code origin "$TARGET" | cut -f1)" == "$TRIGGER_SHA" ]]
+          git -c user.name='github-actions[bot]' -c user.email='41898282+github-actions[bot]@users.noreply.github.com' commit             -m 'Materialize reviewed ClipBridge 1.8.3 open-source tree'             -m 'Source archive SHA-256: a710ab5f29740e0d88df2676b0339e239f3398e85ea9278503786bb8e8edcda9'
+          [[ "$(git show -s --format=%P HEAD)" == "$TRIGGER_SHA" ]]
+          # Do not force-push. The commit is a direct child of the exact observed
+          # branch tip; a concurrent branch advance rejects this fast-forward.
+          git push origin "HEAD:$TARGET"
