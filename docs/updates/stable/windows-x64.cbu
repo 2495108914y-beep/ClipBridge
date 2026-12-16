@@ -2,10 +2,10 @@ CBU1
 product=clipbridge
 track=stable
 target=windows-x64
-version=1.8.0
-build=10800
-published=1797445172
-expires=1798568372
-size=8005632
-sha256=dc28ff78f8b166b9ed4a0db30e17adbec22694436110506bf0630a2fc21b9eaf
-sig=MEUCIEV3gyB3ujFmL5s_EPgmpD0gQrNtrejrDJYr5XKOL9nXAiEAuhbaSC5KPJzhRE0juAGDYlt7UCvJTNw9gVWD4MRyCxs
+version=1.8.1
+build=10801
+published=1797446452
+expires=1798569652
+size=8134144
+sha256=975db44d22930f9e66e8890bb6419d0b93404fe039328ef4c108c0f6b4447772
+sig=MEYCIQCv9tIqYCzz3k7Ixu9imwIuY5QthF8YYMx7JJfESZGMywIhALNoKR3cH0TpKdDC5fUGuYJ_iqqH0dY1G80jdjMEJmnZ
