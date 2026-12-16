@@ -1,0 +1,19 @@
+name: Windows 1.8.2 directory smoke
+on: workflow_dispatch
+permissions: {}
+jobs:
+  directory-smoke:
+    runs-on: windows-2025
+    timeout-minutes: 12
+    steps:
+      - name: Fetch exact audited source fixture
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = 'Stop'
+          $zip = Join-Path $env:RUNNER_TEMP 'windows-182-smoke.zip'
+          $dir = Join-Path $env:RUNNER_TEMP 'clipbridge-smoke-bundle'
+          $uri = 'https://raw.githubusercontent.com/2495108914y-beep/ClipBridge/main/windows-182-smoke.zip'
+          Invoke-WebRequest -Uri $uri -OutFile $zip
+          if ((Get-FileHash -LiteralPath $zip -Algorithm SHA256).Hash -ne '82a9c5ca0b29d07b1aeb101dfbd1349e67cbd85e5b66fe37668127505e587736') { throw 'Unexpected fixture digest' }
+          Expand-Archive -LiteralPath $zip -DestinationPath $dir
+          & (Join-Path $dir 'qa-basic/Invoke-NativeProfileSmoke.ps1') -AppBase (Join-Path $dir 'app-base') -ApprovedEphemeralRunner
