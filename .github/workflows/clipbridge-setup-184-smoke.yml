@@ -1,0 +1,20 @@
+name: ClipBridge Windows setup smoke
+on:
+  push:
+    branches: [oss/mit-signing-prep]
+    paths: [.github/workflows/clipbridge-setup-184-smoke.yml, qa/setup184/smoke.ps1]
+permissions:
+  contents: read
+jobs:
+  verify:
+    if: github.repository == '2495108914y-beep/ClipBridge' && github.ref == 'refs/heads/oss/mit-signing-prep' && !github.event.deleted && !github.event.forced
+    runs-on: windows-2025
+    timeout-minutes: 8
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
+        with:
+          persist-credentials: false
+      - name: Verify installer and run isolated setup smoke
+        shell: pwsh
+        run: |
+          ./qa/setup184/smoke.ps1 -Setup ./qa/setup184/ClipBridge-Windows-1.8.4-x64-Setup.exe -Sha256 'a2d4848f62e2e0ad7a5850662a7533bd5d73f09ed2f1013ac2fe064b6c215a5a'
