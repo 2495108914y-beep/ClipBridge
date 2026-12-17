@@ -1,0 +1,245 @@
+diff --git a/windows/update_commit.go b/windows/update_commit.go
+--- a/windows/update_commit.go
++++ b/windows/update_commit.go
+@@ -13,20 +13,44 @@
+ 	"unicode/utf8"
+ )
+ 
++// Keep the updater's filename rules independent of Windows-version
++// behavior. In particular, filepath.IsLocal may accept a device basename
++// followed by an extension on newer Windows; the native rename must not
++// create anything a Win32 or shell consumer might interpret differently.
++func validUpdateRenameLeaf(leaf string) bool {
++	if len(leaf) == 0 || len(leaf) > 4*255 || !utf8.ValidString(leaf) ||
++		strings.ContainsAny(leaf, "\\/:*?\"<>|") || strings.TrimRight(leaf, ". ") != leaf {
++		return false
++	}
++	for _, r := range leaf {
++		if r < 32 {
++			return false
++		}
++	}
++	base, _, _ := strings.Cut(leaf, ".")
++	base = strings.ToUpper(strings.TrimRight(base, " "))
++	switch base {
++	case "CON", "PRN", "AUX", "NUL", "CONIN$", "CONOUT$":
++		return false
++	}
++	if strings.HasPrefix(base, "COM") || strings.HasPrefix(base, "LPT") {
++		switch base[3:] {
++		case "1", "2", "3", "4", "5", "6", "7", "8", "9", "¹", "²", "³":
++			return false
++		}
++	}
++	return len(utf16.Encode([]rune(leaf))) <= 255
++}
++
+ // FILE_RENAME_INFORMATION, x64. The destination is a single, relative leaf in
+ // an already verified directory. No ReplaceIfExists, POSIX or other flags.
+ // FileName starts at offset 20; sizeof(struct) is 24, before the extra name
+ // storage. Count the UTF-16 bytes, not code points or the trailing zeroes.
+ func renameInfo64(root uint64, leaf string) ([]byte, bool) {
+-	if root == 0 || root == ^uint64(0) || len(leaf) == 0 || len(leaf) > 4*255 ||
+-		!utf8.ValidString(leaf) || strings.ContainsAny(leaf, "\\/:*?\"<>|\x00") ||
+-		strings.TrimRight(leaf, ". ") != leaf {
++	if root == 0 || root == ^uint64(0) || !validUpdateRenameLeaf(leaf) {
+ 		return nil, false
+ 	}
+ 	name := utf16.Encode([]rune(leaf))
+-	if len(name) > 255 {
+-		return nil, false
+-	}
+ 	n := len(name) * 2
+ 	b := make([]byte, 24+n)
+ 	binary.LittleEndian.PutUint64(b[8:16], root)
+diff --git a/windows/update_commit_test.go b/windows/update_commit_test.go
+--- a/windows/update_commit_test.go
++++ b/windows/update_commit_test.go
+@@ -9,7 +9,6 @@
+ 	"encoding/base64"
+ 	"time"
+ 
+-	"clipbridge.local/update"
+ 	"encoding/binary"
+ 	"errors"
+ 	"fmt"
+@@ -20,6 +19,8 @@
+ 	"syscall"
+ 	"testing"
+ 	"unicode/utf16"
++
++	"clipbridge.local/update"
+ )
+ 
+ func TestUpdateRenameInfoNoReplaceX64(t *testing.T) {
+@@ -46,6 +47,31 @@
+ 	for _, bad := range []string{"", ".", "..", "N/child", "N\\child", "C:child", "name:stream", "N\x00tail", "N.", "name ", "\xff", strings.Repeat("x", 256), strings.Repeat("🗂", 128)} {
+ 		if b, ok := renameInfo64(7, bad); ok || b != nil {
+ 			t.Errorf("invalid target accepted: %q", bad)
++		}
++	}
++	// A valid bare port device stays disallowed after arbitrary extensions
++	// and spaces before the first period. Match case consistently on all OSes.
++	devices := []string{"cOn", "PRN", "AuX", "nul", "CONIN$", "cOnOuT$"}
++	for _, prefix := range []string{"CoM", "lPt"} {
++		for _, suffix := range []string{"1", "2", "3", "4", "5", "6", "7", "8", "9", "¹", "²", "³"} {
++			devices = append(devices, prefix+suffix)
++		}
++	}
++	for _, base := range devices {
++		for _, suffix := range []string{"", ".eXe", "  .exe", ".tar.gz"} {
++			if _, ok := renameInfo64(7, base+suffix); ok {
++				t.Errorf("accepted reserved device: %q", base+suffix)
++			}
++		}
++	}
++	for _, leaf := range []string{"NULled.exe", "COM0.exe", "LPT10.exe", "COM¹0.exe", ".NUL.exe", "con in.exe"} {
++		if _, ok := renameInfo64(7, leaf); !ok {
++			t.Errorf("rejected ordinary filename: %q", leaf)
++		}
++	}
++	for r := rune(1); r < 32; r++ {
++		if _, ok := renameInfo64(7, "a"+string(r)+".exe"); ok {
++			t.Errorf("accepted Win32 control character: %q", r)
+ 		}
+ 	}
+ 	for _, dir := range []uint64{0, ^uint64(0)} {
+diff --git a/windows/update_commit_windows_test.go b/windows/update_commit_windows_test.go
+--- a/windows/update_commit_windows_test.go
++++ b/windows/update_commit_windows_test.go
+@@ -82,10 +82,13 @@
+ 	if e = windows.GetFileInformationByHandle(h, &before); e != nil {
+ 		t.Fatal(e)
+ 	}
+-	for _, bad := range []string{"CON", "NUL.exe", "..\\bad.exe", "dir/bad.exe", "file:stream"} {
++	for _, bad := range []string{"CON", "NuL.exe", "ConOut$.exe", "PrN  .tar.gz", "auX.exe", "CoM¹.exe", "LPT².exe", "lpt9.bin", "..\\bad.exe", "dir/bad.exe", "file:stream", "bad.exe.", "bad.exe ", "bad\x1f.exe"} {
+ 		if e = renameLockedUpdateFile(h, g.parent, bad); !errors.Is(e, errUpdateLocation) {
+ 			t.Fatal("unsafe leaf", bad, e)
+ 		}
++	}
++	if _, e = os.Lstat(src); e != nil {
++		t.Fatal("refused rename modified the source", e)
+ 	}
+ 	if e = renameVerifiedUpdate(h, g.parent, windowsUpdateName); e != nil {
+ 		t.Fatal(e)
+diff --git a/windows/update_windows.go b/windows/update_windows.go
+--- a/windows/update_windows.go
++++ b/windows/update_windows.go
+@@ -220,7 +220,7 @@
+ 	return persist(path, b)
+ }
+ func guardInstalledUpdate(exe string) (*updateDirGuard, error) {
+-	if !lexicalFixedPath(exe) || !strings.EqualFold(filepath.Ext(exe), ".exe") {
++	if !validUpdateRenameLeaf(filepath.Base(exe)) || !lexicalFixedPath(exe) || !strings.EqualFold(filepath.Ext(exe), ".exe") {
+ 		return nil, errUpdateLocation
+ 	}
+ 	g, err := guardUpdateDirectory(filepath.Dir(exe))
+diff --git a/windows/update_apply_windows.go b/windows/update_apply_windows.go
+--- a/windows/update_apply_windows.go
++++ b/windows/update_apply_windows.go
+@@ -339,7 +339,7 @@
+ 		}
+ 	}
+ 	exe, e := applyChildImagePath(parent)
+-	if e != nil || !strings.EqualFold(filepath.Dir(self), filepath.Dir(exe)) || !strings.EqualFold(filepath.Ext(exe), ".exe") ||
++	if e != nil || !validUpdateRenameLeaf(filepath.Base(exe)) || !strings.EqualFold(filepath.Dir(self), filepath.Dir(exe)) || !strings.EqualFold(filepath.Ext(exe), ".exe") ||
+ 		strings.EqualFold(self, exe) || strings.EqualFold(filepath.Base(exe), windowsUpdateName) {
+ 		return true
+ 	}
+@@ -455,14 +455,21 @@
+ 	return applyLockedFile{f, acl}, nil
+ }
+ func applyRenameLocked(g *updateDirGuard, f applyLockedFile, path string) error {
+-	if filepath.Dir(path) != g.dir || !lexicalFixedPath(path) {
++	if !validApplyRenamePath(g, path) {
+ 		return errUpdateLocation
+ 	}
+ 	err := renameLockedUpdateFile(windows.Handle(f.f.Fd()), g.parent, filepath.Base(path))
+ 	runtime.KeepAlive(f.f)
+ 	return err
+ }
++func validApplyRenamePath(g *updateDirGuard, path string) bool {
++	return filepath.Dir(path) == g.dir && lexicalFixedPath(path) && validUpdateRenameLeaf(filepath.Base(path))
++}
++
+ func rollbackApply(g *updateDirGuard, exe, backup, rescue string, old, newHash [32]byte) error {
++	if !validApplyRenamePath(g, exe) || !validApplyRenamePath(g, backup) || !validApplyRenamePath(g, rescue) {
++		return errUpdateLocation
++	}
+ 	b, e := openApplyForRename(backup, old)
+ 	if e != nil {
+ 		return e
+@@ -485,6 +492,12 @@
+ 	return applyRenameLocked(g, b, exe)
+ }
+ func swapApplyLocked(g *updateDirGuard, exe, stage, backup string, old [32]byte, m update.Manifest) (bool, error) {
++	// Validate the original name for both installation and rollback before
++	// making any change. A native-valid but Win32-reserved original must
++	// not be moved aside only to find that it cannot be restored.
++	if !validApplyRenamePath(g, exe) || !validApplyRenamePath(g, stage) || !validApplyRenamePath(g, backup) {
++		return false, errUpdateLocation
++	}
+ 	a, e := openApplyForRename(exe, old)
+ 	if e != nil {
+ 		return false, e
+diff --git a/windows/update_apply_windows_test.go b/windows/update_apply_windows_test.go
+--- a/windows/update_apply_windows_test.go
++++ b/windows/update_apply_windows_test.go
+@@ -3,6 +3,7 @@
+ import (
+ 	"bytes"
+ 	"crypto/sha256"
++	"errors"
+ 	"os"
+ 	"path/filepath"
+ 	"testing"
+@@ -13,7 +14,7 @@
+ 
+ // This fixture does not execute a PE, launch another process or use user folders.
+ func TestNativeApplyRenameAndRollback(t *testing.T) {
+-	for _, injection := range []string{"none", "unverified candidate", "preexisting backup"} {
++	for _, injection := range []string{"none", "unverified candidate", "preexisting backup", "reserved backup", "reserved rescue"} {
+ 		t.Run(injection, func(t *testing.T) {
+ 			dir := t.TempDir()
+ 			g, e := guardUpdateDirectory(dir)
+@@ -43,8 +44,21 @@
+ 			if e = os.WriteFile(stage, newBytes, 0600); e != nil {
+ 				t.Fatal(e)
+ 			}
++			if injection == "reserved backup" {
++				moved, e := swapApplyLocked(g, exe, stage, filepath.Join(dir, "NuL.exe"), d, m)
++				if moved || !errors.Is(e, errUpdateLocation) {
++					t.Fatalf("did not stop before backup: %v, %v", moved, e)
++				}
++				if got, e := os.ReadFile(exe); e != nil || !bytes.Equal(got, oldBytes) {
++					t.Fatal("original changed", e)
++				}
++				if got, e := os.ReadFile(stage); e != nil || !bytes.Equal(got, newBytes) {
++					t.Fatal("candidate changed", e)
++				}
++				return
++			}
+ 			moved, e := swapApplyLocked(g, exe, stage, backup, d, m)
+-			if injection != "none" {
++			if injection == "unverified candidate" || injection == "preexisting backup" {
+ 				if moved || e == nil {
+ 					t.Fatalf("unsafe swap %v %v", moved, e)
+ 				}
+@@ -71,6 +85,17 @@
+ 			if x != nil || !bytes.Equal(got, oldBytes) {
+ 				t.Fatal("different old bytes in backup", x)
+ 			}
++			if injection == "reserved rescue" {
++				if e = rollbackApply(g, exe, backup, filepath.Join(dir, "lpt².exe"), d, m.Digest); !errors.Is(e, errUpdateLocation) {
++					t.Fatal("did not stop before rollback", e)
++				}
++				if got, e := os.ReadFile(exe); e != nil || !bytes.Equal(got, newBytes) {
++					t.Fatal("installed file changed", e)
++				}
++				if got, e := os.ReadFile(backup); e != nil || !bytes.Equal(got, oldBytes) {
++					t.Fatal("backup changed", e)
++				}
++			}
+ 			if e = rollbackApply(g, exe, backup, rescue, d, m.Digest); e != nil {
+ 				t.Fatal(e)
+ 			}
