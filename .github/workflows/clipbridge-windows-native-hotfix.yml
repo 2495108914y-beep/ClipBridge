@@ -11,6 +11,9 @@ jobs:
     runs-on: windows-2025
     timeout-minutes: 20
     steps:
+      - name: Keep audited source and patch bytes unchanged
+        shell: pwsh
+        run: git config --global core.autocrlf false
       - name: Check out exact source revision
         uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683 # v4.2.2
         with:
@@ -102,9 +105,9 @@ jobs:
           $head = (git rev-parse HEAD).Trim()
           if ($head -ne $env:GITHUB_SHA) { throw "Unexpected build commit." }
           $workflow = '.github/workflows/clipbridge-windows-native-hotfix.yml'
-          $added = git diff-tree --no-commit-id --name-only --diff-filter=A -r HEAD^ HEAD -- $workflow
+          $added = git diff-tree --no-commit-id --name-only --diff-filter=AM -r HEAD^ HEAD -- $workflow
           if ($LASTEXITCODE -ne 0 -or $added -cne $workflow) {
-            throw "This native check only runs when its workflow is first added."
+            throw "This native check only runs when its workflow changes."
           }
           $zip = Join-Path $env:RUNNER_TEMP "cb-go1.26.12.zip"
           $sdk = Join-Path $env:RUNNER_TEMP "cb-go1.26.12"
