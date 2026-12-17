@@ -1,0 +1,30 @@
+name: ClipBridge 1.8.5 preview updater native QA
+on:
+  push:
+    branches: [oss/mit-signing-prep]
+    paths: ['.github/workflows/clipbridge-preview-185-native.yml']
+permissions:
+  contents: read
+jobs:
+  native:
+    runs-on: windows-2025
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
+        with:
+          persist-credentials: false
+      - name: Run pinned Windows updater fixtures
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = 'Stop'
+          $archive = Join-Path $env:GITHUB_WORKSPACE 'qa/preview185-native/preview185-native-qa.zip'
+          if ((Get-FileHash -LiteralPath $archive).Hash -ine 'cce0143dfe0e6cfe054cee7313b0cdcbd9d80034bcfb0c9884089d5bccbb0509') { throw 'Unexpected QA artifact' }
+          $zip = Join-Path $env:RUNNER_TEMP 'cb-go1.26.12.zip'
+          $sdk = Join-Path $env:RUNNER_TEMP 'cb-go1.26.12'
+          Invoke-WebRequest 'https://go.dev/dl/go1.26.12.windows-amd64.zip' -OutFile $zip
+          if ((Get-FileHash -LiteralPath $zip).Hash -ine '9c7ccefaccc9865cc5493fb02f6eddc053d45acbc6e86f30ab6c400613d7fcf4') { throw 'Unexpected Go archive' }
+          Expand-Archive -LiteralPath $zip -DestinationPath $sdk
+          $p = Join-Path $env:RUNNER_TEMP 'cbpreview185'
+          Expand-Archive -LiteralPath $archive -DestinationPath $p
+          & (Join-Path $p 'Run-ClipBridge-Windows-ChannelQA.ps1') -CandidateSourceZip (Join-Path $p 'ClipBridge-Windows-1.8.5-Channels-Source.zip') -CandidateExe (Join-Path $p 'ClipBridge-Windows-x64.exe') -Go (Join-Path $sdk 'go/bin/go.exe')
+          & (Join-Path $p 'Setup-Smoke.ps1') -Setup (Join-Path $p 'ClipBridge-Windows-1.8.5-x64-Setup.exe') -Sha256 '476925398695895621265126c9d3a48c2a755583850d512919ef4a6e4da35641' -PreviousSetup (Join-Path $p 'ClipBridge-Windows-1.8.4-x64-Setup.exe')
