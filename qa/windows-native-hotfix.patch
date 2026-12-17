@@ -1,0 +1,1603 @@
+diff --git a/.github/workflows/clipbridge-windows-native-hotfix.yml b/.github/workflows/clipbridge-windows-native-hotfix.yml
+new file mode 100644
+index 0000000000000000000000000000000000000000..1bd349519a3b4d2bd84072c2bb4eebcbed9d8582
+--- /dev/null
++++ b/.github/workflows/clipbridge-windows-native-hotfix.yml
+@@ -0,0 +1,145 @@
++name: ClipBridge Windows native hotfix checks
++on:
++  push:
++    branches: [oss/mit-signing-prep]
++    paths: [.github/workflows/clipbridge-windows-native-hotfix.yml]
++permissions:
++  contents: read
++jobs:
++  native:
++    if: github.repository == '2495108914y-beep/ClipBridge' && github.ref == 'refs/heads/oss/mit-signing-prep' && github.event_name == 'push' && !github.event.deleted && !github.event.forced
++    runs-on: windows-2025
++    timeout-minutes: 20
++    steps:
++      - name: Check out exact source revision
++        uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683 # v4.2.2
++        with:
++          fetch-depth: 2
++          ref: ${{ github.sha }}
++          persist-credentials: false
++      - name: Set a canonical temporary directory for native fixtures
++        shell: pwsh
++        run: |
++          # Runner TEMP/TMP may be a short DOS name, mounted alias or a different
++          # location than RUNNER_TEMP. Test on canonical ordinary local user storage like
++          # production does; never point at or read the real LocalAppData\ClipBridge.
++          if (-not ('ClipBridgeQASmoke.DirectoryPath' -as [type])) {
++            Add-Type -TypeDefinition @'
++          using System;
++          using System.ComponentModel;
++          using System.IO;
++          using System.Runtime.InteropServices;
++          using System.Text;
++          using Microsoft.Win32.SafeHandles;
++          namespace ClipBridgeQASmoke {
++            public static class DirectoryPath {
++              [DllImport("kernel32.dll", CharSet=CharSet.Unicode, SetLastError=true, ExactSpelling=true)]
++              private static extern SafeFileHandle CreateFileW(string path, uint access, uint share, IntPtr security,
++                uint disposition, uint flags, IntPtr template);
++              [DllImport("kernel32.dll", CharSet=CharSet.Unicode, SetLastError=true, ExactSpelling=true)]
++              private static extern uint GetFinalPathNameByHandleW(SafeFileHandle handle, StringBuilder path, uint size, uint flags);
++              public static string CanonicalDOS(string path) {
++                // READ_ATTRIBUTES, share read/write/delete, OPEN_EXISTING, open the
++                // reparse entry itself (rather than implicitly following it), directory.
++                using (var handle = CreateFileW(path, 0x80, 7, IntPtr.Zero, 3, 0x02200000, IntPtr.Zero)) {
++                  if (handle.IsInvalid) throw new Win32Exception(Marshal.GetLastWin32Error(), "QA directory open failed");
++                  var output = new StringBuilder(32768);
++                  uint n = GetFinalPathNameByHandleW(handle, output, (uint)output.Capacity, 0);
++                  if (n == 0 || n >= output.Capacity) throw new Win32Exception(Marshal.GetLastWin32Error(), "QA final path unavailable");
++                  var final = output.ToString();
++                  if (!final.StartsWith(@"\\?\", StringComparison.Ordinal)) throw new IOException("QA path is not a normal DOS volume");
++                  return final.Substring(4);
++                }
++              }
++            }
++          }
++          '@
++          }
++
++          function Assert-OrdinaryLocalDirectory([string]$Path) {
++            if ($Path -notmatch '^[A-Za-z]:\\') { throw 'QA requires an absolute local drive path.' }
++            $drive = [System.IO.DriveInfo]::new([System.IO.Path]::GetPathRoot($Path))
++            if (-not $drive.IsReady -or $drive.DriveType -ne [System.IO.DriveType]::Fixed -or
++                $drive.DriveFormat -notin @('NTFS','ReFS')) {
++              throw 'QA requires a fixed NTFS or ReFS disk.'
++            }
++            $cur = [System.IO.DirectoryInfo]::new($Path)
++            while ($null -ne $cur) {
++              if (-not $cur.Exists -or ($cur.Attributes -band [System.IO.FileAttributes]::ReparsePoint)) {
++                throw "QA path is missing or has a reparse ancestor: $($cur.FullName)"
++              }
++              $cur = $cur.Parent
++            }
++          }
++          function Get-CanonicalFixtureDirectory([string]$Path) {
++            Assert-OrdinaryLocalDirectory $Path
++            $canonical = [ClipBridgeQASmoke.DirectoryPath]::CanonicalDOS($Path)
++            Assert-OrdinaryLocalDirectory $canonical
++            return $canonical
++          }
++          $sourcePath = Join-Path $env:GITHUB_WORKSPACE "oss-source"
++          $expectedSource = Get-CanonicalFixtureDirectory $sourcePath
++          if (-not [string]::Equals($expectedSource,$sourcePath,[StringComparison]::OrdinalIgnoreCase)) {
++            throw "The source checkout is not in a canonical runner location."
++          }
++          $localAppData = [Environment]::GetFolderPath([Environment+SpecialFolder]::LocalApplicationData)
++          if ([string]::IsNullOrWhiteSpace($localAppData)) { throw 'The isolated Windows user lacks LocalAppData.' }
++          $canonicalLocal = Get-CanonicalFixtureDirectory $localAppData
++          $fixture = Join-Path $canonicalLocal ('cbqa-' + [Guid]::NewGuid().ToString('N').Substring(0,12))
++          New-Item -Path $fixture -ItemType Directory -ErrorAction Stop | Out-Null
++          $verified = Get-CanonicalFixtureDirectory $fixture
++          if (-not [String]::Equals($verified,$fixture,[StringComparison]::OrdinalIgnoreCase)) {
++            throw 'Fresh fixture path did not match its canonical DOS path.'
++          }
++          foreach ($name in @('TMP','TEMP','TMPDIR','GOTMPDIR')) {
++            Add-Content -LiteralPath $env:GITHUB_ENV -Encoding utf8 -Value "$name=$verified"
++          }
++          Write-Host 'Using a new canonical fixture directory; no existing app-data directories accessed.'
++      - name: Verify exact CI trigger and pinned Go
++        shell: pwsh
++        run: |
++          $ErrorActionPreference = "Stop"
++          $head = (git rev-parse HEAD).Trim()
++          if ($head -ne $env:GITHUB_SHA) { throw "Unexpected build commit." }
++          $workflow = '.github/workflows/clipbridge-windows-native-hotfix.yml'
++          $added = git diff-tree --no-commit-id --name-only --diff-filter=A -r HEAD^ HEAD -- $workflow
++          if ($LASTEXITCODE -ne 0 -or $added -cne $workflow) {
++            throw "This native check only runs when its workflow is first added."
++          }
++          $zip = Join-Path $env:RUNNER_TEMP "cb-go1.26.12.zip"
++          $sdk = Join-Path $env:RUNNER_TEMP "cb-go1.26.12"
++          Invoke-WebRequest "https://go.dev/dl/go1.26.12.windows-amd64.zip" -OutFile $zip
++          $expected = "9c7ccefaccc9865cc5493fb02f6eddc053d45acbc6e86f30ab6c400613d7fcf4"
++          if ((Get-FileHash -LiteralPath $zip -Algorithm SHA256).Hash -ine $expected) { throw "Go toolchain checksum mismatch" }
++          Expand-Archive -LiteralPath $zip -DestinationPath $sdk
++          $go = Join-Path $sdk 'go/bin/go.exe'
++          Add-Content -LiteralPath $env:GITHUB_ENV -Encoding utf8 -Value "CB_QA_GO=$go"
++      - name: Run pinned updater and receive tests
++        shell: pwsh
++        run: |
++          $ErrorActionPreference = 'Stop'
++          $root = Join-Path $env:GITHUB_WORKSPACE 'oss-source'
++          $proof = Join-Path $env:RUNNER_TEMP ('cb-native-proof-' + $env:GITHUB_RUN_ID + '-' + $env:GITHUB_RUN_ATTEMPT)
++          New-Item -ItemType Directory -Path $proof | Out-Null
++          Add-Content -LiteralPath $env:GITHUB_ENV -Encoding utf8 -Value "CB_QA_PROOF=$proof"
++          "commit=$env:GITHUB_SHA" | Set-Content -LiteralPath (Join-Path $proof 'SOURCE_REVISION.txt')
++          $Failures = @()
++          foreach ($suite in @('test-windows-update','test-windows-receive-folder')) {
++            # Separate processes make a failure in either suite independent of the other.
++            $script = Join-Path $root ('tools/' + $suite + '.ps1')
++            & pwsh -NoLogo -NoProfile -NonInteractive -File $script -Go $env:CB_QA_GO 2>&1 |
++              Tee-Object -FilePath (Join-Path $proof ($suite + '.txt'))
++            if ($LASTEXITCODE -ne 0) { $Failures += $suite }
++          }
++          if ($Failures.Count) { throw ("Native checks failed: " + ($Failures -join ', ')) }
++      - name: Preserve diagnostic text only
++        if: always() && env.CB_QA_PROOF != ''
++        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
++        with:
++          name: clipbridge-windows-native-diagnostics
++          path: |
++            ${{ env.CB_QA_PROOF }}/SOURCE_REVISION.txt
++            ${{ env.CB_QA_PROOF }}/test-windows-update.txt
++            ${{ env.CB_QA_PROOF }}/test-windows-receive-folder.txt
++          if-no-files-found: error
++          retention-days: 5
+diff --git a/oss-source/tools/test-windows-receive-folder.ps1 b/oss-source/tools/test-windows-receive-folder.ps1
+new file mode 100644
+index 0000000000000000000000000000000000000000..6b6ac52c834a507ef184b87dedae3e246cc524f0
+--- /dev/null
++++ b/oss-source/tools/test-windows-receive-folder.ps1
+@@ -0,0 +1,38 @@
++# Run on a clean Windows x64 runner with the same pinned Go as the updater tests.
++# The test accesses only disposable temp folders, the test binary path and system folder metadata.
++param([string]$Go = 'go')
++$ErrorActionPreference = 'Stop'
++if ($env:OS -ne 'Windows_NT' -or ![Environment]::Is64BitProcess) { throw 'Windows x64 required' }
++$Root = Split-Path -Parent $PSScriptRoot
++$Requested = @('TestProtectedReceiver','TestChooseReceiveFolder','TestReceiveFolderWindows','TestDefaultDestinationDoesNotClobber')
++$Selector = '^(' + ($Requested -join '|') + ')$'
++$Prior = @{}
++$Names = @('GOPROXY','GOSUMDB','GOTOOLCHAIN','GOOS','GOARCH','CGO_ENABLED','GOFLAGS','GOWORK')
++foreach ($Name in $Names) { $Prior[$Name] = [Environment]::GetEnvironmentVariable($Name,'Process') }
++Push-Location (Join-Path $Root 'windows')
++try {
++    $env:GOPROXY = 'off'
++    $env:GOSUMDB = 'off'
++    $env:GOTOOLCHAIN = 'local'
++    $env:GOOS = 'windows'
++    $env:GOARCH = 'amd64'
++    $env:CGO_ENABLED = '0'
++    $env:GOFLAGS = ''
++    $env:GOWORK = 'off'
++    $Version = & $Go env GOVERSION
++    if ($LASTEXITCODE -ne 0 -or $Version.Trim() -ne 'go1.26.12') { throw 'Go 1.26.12 required' }
++    $Passed = @{}
++    $Skipped = @()
++    & $Go test -json -count=1 -buildvcs=false -mod=vendor -timeout=90s -run $Selector . | ForEach-Object {
++        $Record = ConvertFrom-Json -InputObject $_
++        if ($Record.Action -eq 'output') { Write-Host -NoNewline $Record.Output }
++        if ($Record.Test -and $Record.Action -eq 'skip') { $Skipped += $Record.Test }
++        if ($Record.Test -and $Record.Action -eq 'pass') { $Passed[$Record.Test] = $true }
++    }
++    if ($LASTEXITCODE -ne 0) { throw 'Windows receiving tests failed' }
++    if ($Skipped.Count) { throw "Skipped tests: $($Skipped -join ', ')" }
++    foreach ($Name in $Requested) { if (!$Passed[$Name]) { throw "Missing test: $Name" } }
++} finally {
++    Pop-Location
++    foreach ($Name in $Names) { [Environment]::SetEnvironmentVariable($Name,$Prior[$Name],'Process') }
++}
+diff --git a/oss-source/tools/test-windows-update.ps1 b/oss-source/tools/test-windows-update.ps1
+new file mode 100644
+index 0000000000000000000000000000000000000000..d0183dee68c00c09bad07ab5353ee3b8cc93364b
+--- /dev/null
++++ b/oss-source/tools/test-windows-update.ps1
+@@ -0,0 +1,62 @@
++# Run on a clean Windows x64 runner with the pinned Go already available.
++# No network, product launch, update source, profile, signing key or admin required.
++param([string]$Go = 'go')
++$ErrorActionPreference = 'Stop'
++if ($env:OS -ne 'Windows_NT' -or ![Environment]::Is64BitProcess) { throw 'Windows x64 required' }
++$Root = Split-Path -Parent $PSScriptRoot
++$Scratch = Join-Path $Root ('cbqa-' + [Guid]::NewGuid().ToString('N').Substring(0,8))
++$TestNames = @(
++    'TestNativeUpdateLegacyComparison',
++    'TestNativeUpdateFinalStage',
++    'TestUpdateSyntheticManifest',
++    'TestNativeUpdateDiagnostics',
++    'TestNativeUpdateSharingAndExactFile',
++    'TestNativeStageDoesNotReplaceExistingCandidateOrRunningExe',
++    'TestNativeApplyRenameAndRollback',
++    'TestUpdateRenameInfoNoReplaceX64',
++    'TestUpdateRenameRequiresDirectoryAndSingleLeaf',
++    'TestUpdateCommitRollbackBoundaries',
++    'TestUpdateDiagnosticsSeparateCodesAndRedact'
++)
++$Selector = '^(' + ($TestNames -join '|') + ')$'
++$Prior = @{}
++foreach ($Name in @('TEMP','TMP','GOPROXY','GOSUMDB','GOTOOLCHAIN','GOOS','GOARCH','CGO_ENABLED','GOFLAGS','GOWORK')) {
++    $Prior[$Name] = [Environment]::GetEnvironmentVariable($Name,'Process')
++}
++New-Item -ItemType Directory -Path $Scratch | Out-Null
++Push-Location (Join-Path $Root 'windows')
++try {
++    # RUNNER~1 is a common alias in runner TEMP paths. The updater rejects
++    # aliases; do not relax that check or accept skipped native tests.
++    $env:TEMP = $Scratch
++    $env:TMP = $Scratch
++    $env:GOPROXY = 'off'
++    $env:GOSUMDB = 'off'
++    $env:GOTOOLCHAIN = 'local'
++    $env:GOOS = 'windows'
++    $env:GOARCH = 'amd64'
++    $env:CGO_ENABLED = '0'
++    $env:GOFLAGS = ''
++    $env:GOWORK = 'off'
++    if ((& $Go env GOVERSION).Trim() -ne 'go1.26.12' -or $LASTEXITCODE) { throw 'Go 1.26.12 required' }
++    $Passed = @{}
++    $Skipped = @()
++    $Compared = 0
++    & $Go test -json -count=1 -buildvcs=false -mod=vendor -timeout=90s -run $Selector . | ForEach-Object {
++        $Record = ConvertFrom-Json -InputObject $_
++        if ($Record.Action -eq 'output') {
++            Write-Host -NoNewline $Record.Output
++            if ($Record.Output -match 'CB-COMPARE ') { $Compared++ }
++        }
++        if ($Record.Test -and $Record.Action -eq 'skip') { $Skipped += $Record.Test }
++        if ($Record.Test -and $Record.Action -eq 'pass') { $Passed[$Record.Test] = $true }
++    }
++    if ($LASTEXITCODE -ne 0) { throw 'Windows updater tests failed' }
++    if ($Skipped.Count) { throw "Skipped tests: $($Skipped -join ', ')" }
++    foreach ($Name in $TestNames) { if (!$Passed[$Name]) { throw "Missing test: $Name" } }
++    if ($Compared -ne 6) { throw "Expected 6 old/padded/native rename observations, got $Compared" }
++} finally {
++    Pop-Location
++    foreach ($Name in $Prior.Keys) { [Environment]::SetEnvironmentVariable($Name,$Prior[$Name],'Process') }
++    if (!(Get-ChildItem -LiteralPath $Scratch -Force)) { [IO.Directory]::Delete($Scratch,$false) }
++}
+diff --git a/oss-source/windows/file_auto_windows.go b/oss-source/windows/file_auto_windows.go
+index 15ad5e7fe34d7391bf016ca684e89db6f2cc5512..edf6ab8e013a51e6b29154ea1516c2fcc0079196 100644
+--- a/oss-source/windows/file_auto_windows.go
++++ b/oss-source/windows/file_auto_windows.go
+@@ -89,7 +89,7 @@ func fileCode(pin string) string {
+ func (a *ui) fileAutoHint() (bool, string) {
+ 	phone := a.approvedFilePhone()
+ 	if phone == "" {
+-		return false, "按所选手机和线路保存；关闭后逐次确认。"
++		return false, "请用独立子文件夹；按手机和线路分别授权。"
+ 	}
+ 	if a.active != nil && a.active.filePhonePin != phone {
+ 		return true, "当前手机未授权，仍需确认。换手机请先关闭。"
+@@ -114,17 +114,10 @@ func (a *ui) toggleFileAuto() {
+ 		a.say("请先连接支持文件身份核对的新版手机")
+ 		return
+ 	}
+-	if a.prefs.ReceiveFolder == "" {
+-		a.selectFolder()
+-	}
+-	dir := a.prefs.ReceiveFolder
+-	if dir == "" {
+-		return
+-	}
+-	if !a.safeAutoFolder(dir) {
+-		a.say("请选择可用的本机普通接收目录")
++	if !a.receiveFolder(true) {
+ 		return
+ 	}
++	dir := a.prefs.ReceiveFolder
+ 	g := a.fileGrantFor(p.filePhonePin)
+ 	if !a.canVerifyFilePhone(p) || g.Phone == "" || a.prefs.networkMode() != mode {
+ 		return
+@@ -152,39 +145,34 @@ func (a *ui) canVerifyFilePhone(p *peer) bool {
+ 		len(p.filePhonePin) == 64 && p.files.alive()
+ }
+ func (a *ui) safeAutoFolder(dir string) bool {
+-	if !validLocalFolder(dir) || filepath.Clean(dir) != dir || filepath.Dir(dir) == dir {
+-		return false
++	return a.receiveFolderIssue(dir) == folderOK
++}
++
++func (a *ui) receiveFolderIssue(dir string) folderIssue {
++	if why := localFolderIssue(dir); why != folderOK {
++		return why
+ 	}
+ 	// Never create unreviewed files in launch locations or in the program
+ 	// and configuration directories (also compare filesystem aliases).
+ 	exe, err := os.Executable()
+-	if err != nil {
+-		return false
++	if err != nil || exe == "" {
++		return folderAppUnknown
++	}
++	blocked := []blockedReceiver{
++		{filepath.Dir(exe), folderApp},
++		{a.paths.profileDir, folderProfile},
++		{a.paths.stable.dir, folderProfile},
+ 	}
+-	blocked := []string{filepath.Dir(exe), a.paths.profileDir, a.paths.stable.dir}
+ 	for _, id := range []*windows.KNOWNFOLDERID{windows.FOLDERID_Startup, windows.FOLDERID_CommonStartup} {
+ 		folder, err := windows.KnownFolderPath(id, 0x4000) // KF_FLAG_DONT_VERIFY
+ 		if err != nil || folder == "" {
+-			return false
+-		}
+-		blocked = append(blocked, folder)
+-	}
+-	stat, err := os.Stat(dir)
+-	if err != nil {
+-		return false
+-	}
+-	for _, bad := range blocked {
+-		if strings.EqualFold(dir, bad) {
+-			return false
+-		}
+-		if localPath(bad) {
+-			if other, e := os.Stat(bad); e == nil && os.SameFile(stat, other) {
+-				return false
+-			}
++			return folderBootUnknown
+ 		}
++		blocked = append(blocked, blockedReceiver{folder, folderStartup})
+ 	}
+-	return true
++	return protectedReceiver(dir, blocked, localPath)
+ }
++
+ func autoFileName(name string) bool {
+ 	if !localFilename(name) || strings.HasPrefix(name, ".") {
+ 		return false
+diff --git a/oss-source/windows/prefs_windows.go b/oss-source/windows/prefs_windows.go
+index f79b06ed258ac7863d5fa29885169f0a445ff8d0..c8a496b86b88f5bf1fbb243322615e6cd3c3e4ac 100644
+--- a/oss-source/windows/prefs_windows.go
++++ b/oss-source/windows/prefs_windows.go
+@@ -213,50 +213,85 @@ func localPath(path string) bool {
+ 	typ := windows.GetDriveType(wide(vol + "\\"))
+ 	return typ == 2 || typ == 3
+ }
+-func validLocalFolder(dir string) bool {
++func validLocalFolder(dir string) bool { return localFolderIssue(receiveFolderPath(dir)) == folderOK }
++
++func localFolderIssue(dir string) folderIssue {
+ 	if !localPath(dir) {
+-		return false
++		return folderNonlocal
+ 	}
+-	for p := filepath.Clean(dir); ; p = filepath.Dir(p) {
++	if filepath.Clean(dir) != dir {
++		return folderInvalid
++	}
++	for p := dir; ; p = filepath.Dir(p) {
+ 		attrs, err := windows.GetFileAttributes(wide(p))
+-		if err != nil || attrs&windows.FILE_ATTRIBUTE_DIRECTORY == 0 || attrs&windows.FILE_ATTRIBUTE_REPARSE_POINT != 0 {
+-			return false
++		if errors.Is(err, windows.ERROR_ACCESS_DENIED) {
++			return folderDenied
++		}
++		if err != nil || attrs&windows.FILE_ATTRIBUTE_DIRECTORY == 0 {
++			return folderMissing
++		}
++		if attrs&windows.FILE_ATTRIBUTE_REPARSE_POINT != 0 {
++			return folderRedirected
+ 		}
+ 		if filepath.Dir(p) == p {
+-			return true
++			return folderOK
+ 		}
+ 	}
+ }
+-func (a *ui) selectFolder() {
+-	if a.picking {
+-		return
+-	}
+-	a.picking = true
+-	defer func() { a.picking = false; a.redraw() }()
++
++func (a *ui) browseReceiveFolder() string {
+ 	buffer := make([]uint16, 32768)
+-	info := browseInfo{Wnd: a.hwnd, Display: &buffer[0], Title: wide("选择文件接收的默认目录（本机普通文件夹）"), Flags: 0x0001 | 0x0040 | 0x0200}
++	// Deliberately allow the shell's New Folder button in this picker.
++	const fileSystemDirs, newDialogStyle = 0x0001, 0x0040
++	info := browseInfo{Wnd: a.hwnd, Display: &buffer[0], Title: wide("请选择本机普通文件夹；自动接收请用独立子文件夹"), Flags: fileSystemDirs | newDialogStyle}
+ 	pidl, _, _ := shell.NewProc("SHBrowseForFolderW").Call(uintptr(unsafe.Pointer(&info)))
+ 	if pidl == 0 {
+-		return
++		return ""
+ 	}
+ 	defer windows.NewLazySystemDLL("ole32.dll").NewProc("CoTaskMemFree").Call(pidl)
+ 	clear(buffer)
+ 	ok, _, _ := shell.NewProc("SHGetPathFromIDListEx").Call(pidl, uintptr(unsafe.Pointer(&buffer[0])), uintptr(len(buffer)), 0)
+ 	if ok == 0 {
+ 		a.say("只能选择本机普通文件夹")
+-		return
++		return ""
+ 	}
+-	dir := windows.UTF16ToString(buffer)
+-	if !validLocalFolder(dir) {
+-		a.say("不支持网络位置或重定向的文件夹")
+-		return
++	return windows.UTF16ToString(buffer)
++}
++
++func (a *ui) selectFolder() { a.receiveFolder(false) }
++
++func (a *ui) receiveFolder(auto bool) bool {
++	if a.picking {
++		return false
+ 	}
+-	next := a.prefs
+-	if next.ReceiveFolder != dir {
++	a.picking = true
++	defer func() { a.picking = false; a.redraw() }()
++	dir, why := chooseReceiveFolder(a.prefs.ReceiveFolder, auto, a.browseReceiveFolder, a.receiveFolderIssue, func(reason folderIssue) bool {
++		a.say(string(reason))
++		return popup(a.hwnd, string(reason)+"。\n\n可在本机“下载”里新建普通文件夹“剪桥收件”。\n现在重新选择？选“否”保留原设置。", 0x124)
++	})
++	if dir == "" {
++		if why != folderOK {
++			a.say(string(why))
++		}
++		return false
++	}
++	changed := a.prefs.ReceiveFolder != dir
++	if changed {
++		next := a.prefs
+ 		next.AutoReceive = [networkInvalid]fileGrant{}
++		next.ReceiveFolder = dir
++		if !a.savePrefs(next) { // also clears per-device grants
++			return false
++		}
+ 	}
+-	next.ReceiveFolder = dir
+-	if a.savePrefs(next) {
+-		a.say("已设置默认接收目录；更换目录后需重新开启自动接收")
++	switch {
++	case why != folderOK:
++		a.say("已选，仅限手动接收：" + string(why))
++	case changed:
++		a.say("已设置默认接收目录；自动接收需重新开启")
++	case !auto:
++		a.say("已选择原接收目录，自动接收设置不变")
+ 	}
++	return true
+ }
+diff --git a/oss-source/windows/receive_folder.go b/oss-source/windows/receive_folder.go
+new file mode 100644
+index 0000000000000000000000000000000000000000..d7ae39aa84bb3b9f7c6050a03d0f585f20c5f383
+--- /dev/null
++++ b/oss-source/windows/receive_folder.go
+@@ -0,0 +1,100 @@
++package main
++
++import (
++	"os"
++	"path/filepath"
++	"strings"
++)
++
++// Manual saves are confirmed per file. Automatic receipt has stricter rules.
++// Keep these short enough for the single-line status area, without paths.
++type folderIssue string
++
++const (
++	folderOK          folderIssue = ""
++	folderNonlocal    folderIssue = "请选择本机磁盘上的文件夹，不支持网络位置"
++	folderMissing     folderIssue = "目录不存在或无法读取，请重新选择"
++	folderDenied      folderIssue = "没有读取目录的权限，请换一个本机目录"
++	folderRedirected  folderIssue = "目录或上级目录是链接或重定向位置，请换普通目录"
++	folderInvalid     folderIssue = "路径格式异常，请重新选择本机文件夹"
++	folderRoot        folderIssue = "不能自动接收到磁盘根目录，请选普通子文件夹"
++	folderApp         folderIssue = "不能自动接收到剪桥程序所在目录，请选独立子文件夹"
++	folderProfile     folderIssue = "不能自动接收到剪桥数据目录，请换其他文件夹"
++	folderStartup     folderIssue = "不能自动接收到系统启动目录，请换其他文件夹"
++	folderAppUnknown  folderIssue = "无法核对程序位置，暂不能开启自动接收"
++	folderBootUnknown folderIssue = "无法核对系统启动目录，暂不能开启自动接收"
++)
++
++func (i folderIssue) manualOnly() bool {
++	switch i {
++	case folderRoot, folderApp, folderProfile, folderStartup, folderAppUnknown, folderBootUnknown:
++		return true
++	}
++	return false
++}
++
++type blockedReceiver struct {
++	dir string
++	why folderIssue
++}
++
++func protectedReceiver(dir string, blocked []blockedReceiver, local func(string) bool) folderIssue {
++	if filepath.Clean(dir) != dir {
++		return folderInvalid
++	}
++	if filepath.Dir(dir) == dir {
++		return folderRoot
++	}
++	stat, err := os.Stat(dir)
++	if err != nil || !stat.IsDir() {
++		return folderMissing
++	}
++	for _, bad := range blocked {
++		if strings.EqualFold(dir, bad.dir) {
++			return bad.why
++		}
++		// Also reject aliases (e.g. short and long Windows names).
++		if local(bad.dir) {
++			if other, e := os.Stat(bad.dir); e == nil && os.SameFile(stat, other) {
++				return bad.why
++			}
++		}
++	}
++	return folderOK
++}
++
++// Only remove a redundant final separator, never resolve ".." or
++// convert a disk root to a drive-relative path.
++func receiveFolderPath(dir string) string {
++	if clean := filepath.Clean(dir); clean+string(filepath.Separator) == dir {
++		return clean
++	}
++	return dir
++}
++
++// The normal picker may keep a manual-only folder, but must explain why.
++// When enabling auto-receive, never save a rejected choice or reuse a stale
++// setting on cancellation. No dialog grants permission on a device's behalf.
++func chooseReceiveFolder(current string, auto bool, browse func() string, check func(string) folderIssue, retry func(folderIssue) bool) (string, folderIssue) {
++	dir := ""
++	if auto {
++		dir = current
++	}
++	for {
++		if dir == "" {
++			dir = browse()
++			if dir == "" {
++				return "", folderOK
++			}
++		}
++		dir = receiveFolderPath(dir)
++		why := check(dir)
++		if why == folderOK || (!auto && why.manualOnly()) {
++			return dir, why
++		}
++		if why == folderAppUnknown || why == folderBootUnknown || !retry(why) {
++			return "", why
++		}
++		dir = ""
++	}
++}
+diff --git a/oss-source/windows/receive_folder_test.go b/oss-source/windows/receive_folder_test.go
+new file mode 100644
+index 0000000000000000000000000000000000000000..16321a354e77cb50a98faddfe48880b48cd61c67
+--- /dev/null
++++ b/oss-source/windows/receive_folder_test.go
+@@ -0,0 +1,102 @@
++package main
++
++import (
++	"os"
++	"path/filepath"
++	"strings"
++	"testing"
++)
++
++func TestProtectedReceiver(t *testing.T) {
++	root := t.TempDir()
++	mkdir := func(p string) string {
++		if err := os.Mkdir(p, 0700); err != nil {
++			t.Fatal(err)
++		}
++		return p
++	}
++	app := mkdir(filepath.Join(root, "Downloads"))
++	profile := mkdir(filepath.Join(root, "Profile"))
++	startup := mkdir(filepath.Join(root, "Startup"))
++	child := mkdir(filepath.Join(app, "剪桥 收件📎"))
++	blocked := []blockedReceiver{{app, folderApp}, {profile, folderProfile}, {startup, folderStartup}}
++	local := func(string) bool { return true }
++	volume := filepath.VolumeName(root) + string(filepath.Separator)
++	for _, tc := range []struct {
++		dir  string
++		want folderIssue
++	}{
++		{volume, folderRoot}, {app, folderApp}, {profile, folderProfile},
++		{startup, folderStartup}, {child, folderOK},
++		{filepath.Join(root, "gone"), folderMissing},
++		{app + string(filepath.Separator) + ".", folderInvalid},
++	} {
++		if got := protectedReceiver(tc.dir, blocked, local); got != tc.want {
++			t.Errorf("dir=%q: %q, want %q", tc.dir, got, tc.want)
++		}
++	}
++	// Simulate a different on-disk spelling of the protected folder.
++	alias := app + string(filepath.Separator) + "."
++	if got := protectedReceiver(app, []blockedReceiver{{alias, folderApp}}, local); got != folderApp {
++		t.Fatalf("filesystem alias bypassed protection: %q", got)
++	}
++	if got := protectedReceiver(app, []blockedReceiver{{strings.ToUpper(app), folderApp}}, local); got != folderApp {
++		t.Fatalf("case alias bypassed protection: %q", got)
++	}
++}
++
++func TestChooseReceiveFolder(t *testing.T) {
++	for _, tc := range []struct {
++		label, current string
++		auto, retry    bool
++		picks          []string
++		dir            string
++		why            folderIssue
++		asked          int
++	}{
++		{"manual-only explicit", "previous", false, false, []string{"program"}, "program", folderApp, 0},
++		{"manual-only root", "", false, false, []string{"volume"}, "volume", folderRoot, 0},
++		{"auto existing", "ordinary", true, false, nil, "ordinary", folderOK, 0},
++		{"normalise trailing separator", "ordinary" + string(filepath.Separator), true, false, nil, "ordinary", folderOK, 0},
++		{"reject stale default then pick normal", "program", true, true, []string{"ordinary"}, "ordinary", folderOK, 1},
++		{"reject explicit auto then repick", "", true, true, []string{"volume", "program", "ordinary"}, "ordinary", folderOK, 2},
++		{"decline leaves saved default intact", "program", true, false, nil, "", folderApp, 1},
++		{"cancel does not reuse stale default", "program", true, true, []string{""}, "", folderOK, 1},
++		{"cancel manual with prior folder", "ordinary", false, false, []string{""}, "", folderOK, 0},
++		{"manual network refused", "ordinary", false, false, []string{"network"}, "", folderNonlocal, 1},
++		{"stale directory denied", "denied", true, false, nil, "", folderDenied, 1},
++		{"reparse denied", "redirected", true, false, nil, "", folderRedirected, 1},
++		{"unknown launch path stays manual", "unknown", true, true, nil, "", folderBootUnknown, 0},
++		{"unknown program path stays manual", "badapp", true, true, nil, "", folderAppUnknown, 0},
++	} {
++		t.Run(tc.label, func(t *testing.T) {
++			picks, asked := 0, 0
++			issues := map[string]folderIssue{
++				"ordinary": folderOK, "program": folderApp, "volume": folderRoot, "network": folderNonlocal,
++				"denied": folderDenied, "redirected": folderRedirected, "unknown": folderBootUnknown, "badapp": folderAppUnknown,
++			}
++			dir, why := chooseReceiveFolder(tc.current, tc.auto, func() string {
++				if picks >= len(tc.picks) {
++					t.Fatal("unexpected browse")
++				}
++				picks++
++				return tc.picks[picks-1]
++			}, func(dir string) folderIssue {
++				if reason, ok := issues[dir]; ok {
++					return reason
++				}
++				t.Fatalf("unexpected check for %q", dir)
++				return folderInvalid
++			}, func(why folderIssue) bool {
++				if why == folderOK {
++					t.Fatal("unexpected empty reason")
++				}
++				asked++
++				return tc.retry
++			})
++			if dir != tc.dir || why != tc.why || asked != tc.asked || picks != len(tc.picks) {
++				t.Fatalf("got %q %q, prompts=%d, picks=%d", dir, why, asked, picks)
++			}
++		})
++	}
++}
+diff --git a/oss-source/windows/receive_folder_windows_test.go b/oss-source/windows/receive_folder_windows_test.go
+new file mode 100644
+index 0000000000000000000000000000000000000000..a74a3016a6b33e463b03306a82be4d18c220c334
+--- /dev/null
++++ b/oss-source/windows/receive_folder_windows_test.go
+@@ -0,0 +1,46 @@
++package main
++
++import (
++	"os"
++	"path/filepath"
++	"testing"
++)
++
++// Synthetic fixture only: never touch real preferences, user files or pairing.
++func TestReceiveFolderWindows(t *testing.T) {
++	base := t.TempDir()
++	if !validLocalFolder(base) {
++		t.Skip("requires an ordinary local test folder")
++	}
++	app := ui{paths: appDataPaths{profileDir: base, stable: stableDataRoot{dir: base}}}
++	if got := app.receiveFolderIssue(base); got != folderProfile {
++		t.Fatalf("profile: %q", got)
++	}
++	child := filepath.Join(base, "剪桥 📎")
++	if err := os.Mkdir(child, 0700); err != nil {
++		t.Fatal(err)
++	}
++	if got := app.receiveFolderIssue(child); got != folderOK {
++		t.Fatalf("ordinary child: %q", got)
++	}
++	if !app.safeAutoFolder(child) {
++		t.Fatal("ordinary local folder cannot receive")
++	}
++	exe, err := os.Executable()
++	if err != nil {
++		t.Fatal(err)
++	}
++	if dir := filepath.Dir(exe); validLocalFolder(dir) && app.receiveFolderIssue(dir) != folderApp {
++		t.Fatal("did not reject program directory")
++	}
++	volume := filepath.VolumeName(base) + string(filepath.Separator)
++	if got := app.receiveFolderIssue(volume); got != folderRoot {
++		t.Fatalf("root: %q", got)
++	}
++	if got := localFolderIssue(filepath.Join(base, "gone")); got != folderMissing {
++		t.Fatalf("removed folder: %q", got)
++	}
++	if got := localFolderIssue(`\\example.invalid\fake\share`); got != folderNonlocal {
++		t.Fatalf("UNC: %q", got)
++	}
++}
+diff --git a/oss-source/windows/update_apply_windows.go b/oss-source/windows/update_apply_windows.go
+index cd689c44475a978d89f8d68e9f28c6b85f95400e..7b71a66eb8d745028b2fb03dcd8f37c8bacd1894 100644
+--- a/oss-source/windows/update_apply_windows.go
++++ b/oss-source/windows/update_apply_windows.go
+@@ -458,18 +458,9 @@ func applyRenameLocked(g *updateDirGuard, f applyLockedFile, path string) error
+ 	if filepath.Dir(path) != g.dir || !lexicalFixedPath(path) {
+ 		return errUpdateLocation
+ 	}
+-	name, e := windows.UTF16FromString(filepath.Base(path))
+-	if e != nil {
+-		return e
+-	}
+-	b := make([]byte, 20+len(name)*2)
+-	binary.LittleEndian.PutUint64(b[8:16], uint64(g.parent))
+-	binary.LittleEndian.PutUint32(b[16:20], uint32(len(name)*2-2))
+-	for i, v := range name {
+-		binary.LittleEndian.PutUint16(b[20+i*2:], v)
+-	}
+-	// Rename only the already-open, hashed source. ReplaceIfExists stays false.
+-	return windows.SetFileInformationByHandle(windows.Handle(f.f.Fd()), fileRenameInfoClass, &b[0], uint32(len(b)))
++	err := renameLockedUpdateFile(windows.Handle(f.f.Fd()), g.parent, filepath.Base(path))
++	runtime.KeepAlive(f.f)
++	return err
+ }
+ func rollbackApply(g *updateDirGuard, exe, backup, rescue string, old, newHash [32]byte) error {
+ 	b, e := openApplyForRename(backup, old)
+@@ -514,22 +505,17 @@ func swapApplyLocked(g *updateDirGuard, exe, stage, backup string, old [32]byte,
+ 	if m.Expires <= time.Now().Unix() {
+ 		return false, update.ErrClock
+ 	}
+-	if e = applyRenameLocked(g, a, backup); e != nil {
+-		return false, e
+-	}
+-	if e = applyRenameLocked(g, n, exe); e != nil {
+-		if rollback := applyRenameLocked(g, a, exe); rollback != nil {
+-			return true, rollback
+-		}
+-		return false, e
+-	}
+-	return true, nil
++	return commitUpdateNames(
++		func() error { return applyRenameLocked(g, a, backup) },
++		func() error { return applyRenameLocked(g, n, exe) },
++		func() error { return applyRenameLocked(g, a, exe) },
++	)
+ }
+ func runApplySwap(g *updateDirGuard, exe, stage, backup, rescue string, old [32]byte, m update.Manifest) {
+ 	moved, e := swapApplyLocked(g, exe, stage, backup, old, m)
+ 	if !moved {
+ 		result := shellApplyWithCOM(exe, old)
+-		reportUpdateApply("未应用更新；原版本未修改或已恢复。", result, "")
++		reportUpdateApply("未应用更新；原版本未修改或已恢复。\r\n"+messageUpdateError(updateAt("替换程序", e)), result, "")
+ 		return
+ 	}
+ 	if e != nil {
+diff --git a/oss-source/windows/update_commit.go b/oss-source/windows/update_commit.go
+new file mode 100644
+index 0000000000000000000000000000000000000000..6e718cc21ee386a2204e2ea2f46a8dcd1d91bbc7
+--- /dev/null
++++ b/oss-source/windows/update_commit.go
+@@ -0,0 +1,110 @@
++package main
++
++import (
++	"encoding/binary"
++	"errors"
++	"fmt"
++	"io"
++	"net"
++	"os"
++	"strings"
++	"syscall"
++	"unicode/utf16"
++	"unicode/utf8"
++)
++
++// FILE_RENAME_INFORMATION, x64. The destination is a single, relative leaf in
++// an already verified directory. No ReplaceIfExists, POSIX or other flags.
++// FileName starts at offset 20; sizeof(struct) is 24, before the extra name
++// storage. Count the UTF-16 bytes, not code points or the trailing zeroes.
++func renameInfo64(root uint64, leaf string) ([]byte, bool) {
++	if root == 0 || root == ^uint64(0) || len(leaf) == 0 || len(leaf) > 4*255 ||
++		!utf8.ValidString(leaf) || strings.ContainsAny(leaf, "\\/:*?\"<>|\x00") ||
++		strings.TrimRight(leaf, ". ") != leaf {
++		return nil, false
++	}
++	name := utf16.Encode([]rune(leaf))
++	if len(name) > 255 {
++		return nil, false
++	}
++	n := len(name) * 2
++	b := make([]byte, 24+n)
++	binary.LittleEndian.PutUint64(b[8:16], root)
++	binary.LittleEndian.PutUint32(b[16:20], uint32(n))
++	for i, v := range name {
++		binary.LittleEndian.PutUint16(b[20+2*i:], v)
++	}
++	return b, true
++}
++
++// Caller retains both validated file handles until this transaction finishes.
++// A failed restoration must leave moved=true so we never launch an unknown
++// image from the old path. Preserve the restoration error in that case.
++func commitUpdateNames(backup, install, restore func() error) (moved bool, err error) {
++	if e := backup(); e != nil {
++		return false, updateAt("备份原程序", e)
++	}
++	if e := install(); e != nil {
++		if rollback := restore(); rollback != nil {
++			return true, updateAt("恢复原程序", rollback)
++		}
++		return false, updateAt("安装新版", e)
++	}
++	return true, nil
++}
++
++// Only hardcoded labels and numeric error codes enter the UI. Never show
++// paths, usernames, URLs, manifest bytes, or arbitrary OS/transport strings.
++type updateStep struct {
++	step  string
++	cause error
++}
++
++func (e *updateStep) Error() string { return e.step + "失败" }
++func (e *updateStep) Unwrap() error { return e.cause }
++func updateAt(step string, err error) error {
++	if err == nil {
++		return nil
++	}
++	var inner *updateStep
++	if errors.As(err, &inner) {
++		return err
++	}
++	return &updateStep{step, err}
++}
++
++// Win32 codes as returned by NTStatus.Errno() and CreateFile. Kept portable
++// so classification and redaction can also be exercised in non-Windows CI.
++func updateDiagnostic(err error) string {
++	label := "准备更新"
++	var at *updateStep
++	if errors.As(err, &at) {
++		label = at.step
++	}
++	var number syscall.Errno
++	var op *net.OpError
++	if errors.As(err, &op) || errors.Is(err, io.ErrUnexpectedEOF) || errors.Is(err, io.EOF) {
++		return label + "：连接或读取中断，请重试。"
++	}
++	if errors.As(err, &number) {
++		prefix := fmt.Sprintf("%s（Win32 %d）：", label, uint32(number))
++		switch number {
++		case 5: // ERROR_ACCESS_DENIED
++			return prefix + "访问被拒绝，请检查写入权限。"
++		case 32, 33, 1224: // sharing, lock, mapped file
++			return prefix + "文件正被占用，请稍后重试。"
++		case 87: // ERROR_INVALID_PARAMETER
++			return prefix + "系统不接受此操作的参数。"
++		case 39, 112:
++			return prefix + "磁盘空间不足。"
++		case 206:
++			return prefix + "路径过长，请使用较短的目录。"
++		default:
++			return prefix + "操作失败，请记录此错误码。"
++		}
++	}
++	if errors.Is(err, os.ErrPermission) {
++		return label + "：访问被拒绝，请检查写入权限。"
++	}
++	return label + "失败，请记录此步骤并重试。"
++}
+diff --git a/oss-source/windows/update_commit_test.go b/oss-source/windows/update_commit_test.go
+new file mode 100644
+index 0000000000000000000000000000000000000000..e12604e63f46028add0563563baf272605d68e87
+--- /dev/null
++++ b/oss-source/windows/update_commit_test.go
+@@ -0,0 +1,148 @@
++package main
++
++import (
++	"bytes"
++	"crypto/ecdsa"
++	"crypto/elliptic"
++	"crypto/rand"
++	"crypto/sha256"
++	"encoding/base64"
++	"time"
++
++	"clipbridge.local/update"
++	"encoding/binary"
++	"errors"
++	"fmt"
++	"io"
++	"net"
++	"os"
++	"strings"
++	"syscall"
++	"testing"
++	"unicode/utf16"
++)
++
++func TestUpdateRenameInfoNoReplaceX64(t *testing.T) {
++	const dir = 0x123456789ABCDEF0
++	for _, leaf := range []string{windowsUpdateName, "剪桥 桌面🗂.exe", ".clipbridge-backup-01234.exe", strings.Repeat("x", 255)} {
++		b, ok := renameInfo64(dir, leaf)
++		name := utf16.Encode([]rune(leaf))
++		if !ok || len(b) != 24+len(name)*2 || !bytes.Equal(b[:8], make([]byte, 8)) ||
++			binary.LittleEndian.Uint64(b[8:16]) != dir || int(binary.LittleEndian.Uint32(b[16:20])) != len(name)*2 {
++			t.Fatal("bad header, root, size, or replace bit")
++		}
++		for i, w := range name {
++			if binary.LittleEndian.Uint16(b[20+2*i:]) != w {
++				t.Fatal("bad UTF-16 payload")
++			}
++		}
++		if !bytes.Equal(b[len(b)-4:], make([]byte, 4)) {
++			t.Fatal("bad trailing padding")
++		}
++	}
++}
++
++func TestUpdateRenameRequiresDirectoryAndSingleLeaf(t *testing.T) {
++	for _, bad := range []string{"", ".", "..", "N/child", "N\\child", "C:child", "name:stream", "N\x00tail", "N.", "name ", "\xff", strings.Repeat("x", 256), strings.Repeat("🗂", 128)} {
++		if b, ok := renameInfo64(7, bad); ok || b != nil {
++			t.Errorf("invalid target accepted: %q", bad)
++		}
++	}
++	for _, dir := range []uint64{0, ^uint64(0)} {
++		if _, ok := renameInfo64(dir, "test.exe"); ok {
++			t.Fatal("invalid root accepted")
++		}
++	}
++}
++
++func TestUpdateCommitRollbackBoundaries(t *testing.T) {
++	occupied := syscall.Errno(32)
++	denied := syscall.Errno(5)
++	incompatible := syscall.Errno(87)
++	for _, tc := range []struct {
++		name                              string
++		backupErr, installErr, restoreErr error
++		wantMoved                         bool
++		wantError                         error
++		sequence                          string
++	}{
++		{"success", nil, nil, nil, true, nil, "BI"},
++		{"backup denied", denied, nil, nil, false, denied, "B"},
++		{"install occupied, rolled back", nil, occupied, nil, false, occupied, "BIR"},
++		{"install invalid, rolled back", nil, incompatible, nil, false, incompatible, "BIR"},
++		{"rollback denied, protect backup", nil, incompatible, denied, true, denied, "BIR"},
++	} {
++		t.Run(tc.name, func(t *testing.T) {
++			sequence := ""
++			op := func(id string, fail error) func() error { return func() error { sequence += id; return fail } }
++			moved, err := commitUpdateNames(op("B", tc.backupErr), op("I", tc.installErr), op("R", tc.restoreErr))
++			if moved != tc.wantMoved || !errors.Is(err, tc.wantError) || sequence != tc.sequence {
++				t.Fatalf("moved=%v err=%v sequence=%s", moved, err, sequence)
++			}
++		})
++	}
++}
++
++func TestUpdateDiagnosticsSeparateCodesAndRedact(t *testing.T) {
++	for _, tc := range []struct {
++		code   syscall.Errno
++		reason string
++	}{
++		{5, "访问被拒绝"}, {32, "被占用"}, {33, "被占用"}, {1224, "被占用"},
++		{87, "参数"}, {39, "空间不足"}, {112, "空间不足"}, {206, "路径过长"}, {42, "记录此错误码"},
++	} {
++		cause := &os.PathError{Op: "open", Path: "C:\\private-user-name\\secret.exe", Err: tc.code}
++		err := updateAt("准备重启", updateAt("保存更新文件", fmt.Errorf("private-url: %w", cause)))
++		if !errors.Is(err, tc.code) {
++			t.Fatal("original code not preserved")
++		}
++		got := updateDiagnostic(err)
++		if !strings.Contains(got, tc.reason) || !strings.Contains(got, fmt.Sprintf("保存更新文件（Win32 %d）", tc.code)) ||
++			strings.Contains(got, "private") || strings.Contains(got, "secret") || strings.Contains(got, "准备重启") {
++			t.Errorf("code %d: %s", tc.code, got)
++		}
++	}
++	for _, fail := range []error{io.ErrUnexpectedEOF, &net.OpError{Op: "read", Err: syscall.Errno(32)}} {
++		if got := updateDiagnostic(updateAt("下载并写入", fail)); !strings.Contains(got, "中断") || strings.Contains(got, "占用") {
++			t.Errorf("misleading interruption message: %s", got)
++		}
++	}
++	if got := updateDiagnostic(updateAt("读取版本记录", errors.New("private data"))); !strings.HasPrefix(got, "读取版本记录") || strings.Contains(got, "private") {
++		t.Fatalf("unsafe fallback: %s", got)
++	}
++}
++
++// Test-only, in-memory proof for the non-runnable fixture, as in update's
++// own verification tests. No release key, file, or user profile is involved.
++func syntheticStageManifest(t *testing.T, data []byte) update.Manifest {
++	t.Helper()
++	key, err := ecdsa.GenerateKey(elliptic.P256(), rand.Reader)
++	if err != nil {
++		t.Fatal(err)
++	}
++	now := time.Now()
++	raw := []byte(fmt.Sprintf("CBU1\nproduct=clipbridge\ntrack=stable\ntarget=windows-x64\nversion=0.0.0\nbuild=%d\npublished=%d\nexpires=%d\nsize=%d\nsha256=%x\n", windowsBuild+1, now.Unix()-10, now.Unix()+3600, len(data), sha256.Sum256(data)))
++	sum := sha256.Sum256(raw)
++	sig, err := ecdsa.SignASN1(rand.Reader, key, sum[:])
++	if err != nil {
++		t.Fatal(err)
++	}
++	raw = append(raw, []byte("sig="+base64.RawURLEncoding.EncodeToString(sig)+"\n")...)
++	m, err := update.Verify(raw, &key.PublicKey, update.WindowsTarget, windowsBuild, update.Floor{}, now)
++	if err != nil {
++		t.Fatal(err)
++	}
++	return m
++}
++
++func TestUpdateSyntheticManifest(t *testing.T) {
++	data := peFixture()
++	m := syntheticStageManifest(t, data)
++	if e := update.CheckArtifact(bytes.NewReader(data), m); e != nil {
++		t.Fatal(e)
++	}
++	data[len(data)-1] ^= 1
++	if e := update.CheckArtifact(bytes.NewReader(data), m); !errors.Is(e, update.ErrIntegrity) {
++		t.Fatalf("accepted tampering: %v", e)
++	}
++}
+diff --git a/oss-source/windows/update_commit_windows_test.go b/oss-source/windows/update_commit_windows_test.go
+new file mode 100644
+index 0000000000000000000000000000000000000000..6cb835fb70410701d9ba0710df0c2e8932b7b3d7
+--- /dev/null
++++ b/oss-source/windows/update_commit_windows_test.go
+@@ -0,0 +1,289 @@
++package main
++
++import (
++	"bytes"
++	"context"
++	"encoding/binary"
++	"errors"
++	"fmt"
++	"os"
++	"path/filepath"
++	"strings"
++	"syscall"
++	"testing"
++
++	"clipbridge.local/update"
++	"golang.org/x/sys/windows"
++)
++
++// Exercise the same result formatter the desktop UI uses; never inspect
++// or modify a real user profile, run a program, or use the network.
++func TestNativeUpdateDiagnostics(t *testing.T) {
++	for _, c := range []struct {
++		native windows.NTStatus
++		code   syscall.Errno
++		reason string
++	}{
++		{windows.STATUS_ACCESS_DENIED, windows.ERROR_ACCESS_DENIED, "访问被拒绝"},
++		{windows.STATUS_SHARING_VIOLATION, windows.ERROR_SHARING_VIOLATION, "被占用"},
++		{windows.STATUS_INVALID_PARAMETER, windows.ERROR_INVALID_PARAMETER, "参数"},
++	} {
++		code := c.native.Errno()
++		if code != c.code {
++			t.Fatalf("NT status %#x => %d", uint32(c.native), code)
++		}
++		e := updateAt("保存更新文件", &os.PathError{Op: "rename", Path: "private-user", Err: code})
++		msg := messageUpdateError(e)
++		if !strings.Contains(msg, fmt.Sprintf("保存更新文件（Win32 %d）", c.code)) || !strings.Contains(msg, c.reason) || strings.Contains(msg, "private-user") {
++			t.Errorf("wrong message: %s", msg)
++		}
++	}
++	for _, cause := range []error{errUpdateExists, errUpdateChanged, errUpdateLocation, update.ErrSignature, update.ErrIntegrity, update.ErrRollback, update.ErrClock} {
++		if messageUpdateError(updateAt("保存更新文件", cause)) != messageUpdateError(cause) {
++			t.Fatalf("masked failure: %v", cause)
++		}
++	}
++}
++
++func TestNativeUpdateSharingAndExactFile(t *testing.T) {
++	dir := t.TempDir()
++	g, e := guardUpdateDirectory(dir)
++	if e != nil {
++		t.Fatal("requires canonical local test directory", e)
++	}
++	defer g.close()
++	temp, e := os.MkdirTemp(dir, "stage-")
++	if e != nil {
++		t.Fatal(e)
++	}
++	src := filepath.Join(temp, "download")
++	if e = os.WriteFile(src, []byte("synthetic body"), 0600); e != nil {
++		t.Fatal(e)
++	}
++	readOnly, e := openCheckedUpdateHandle(src, windows.GENERIC_READ, windows.FILE_SHARE_READ, false)
++	if e != nil {
++		t.Fatal(e)
++	}
++	h, e := openCheckedUpdateHandle(src, windows.GENERIC_READ|windows.DELETE, updateShareReader, false)
++	windows.CloseHandle(readOnly)
++	if e == nil {
++		windows.CloseHandle(h)
++		t.Fatal("conflicting reader did not prevent staging")
++	}
++	if !errors.Is(e, windows.ERROR_SHARING_VIOLATION) {
++		t.Fatal(e)
++	}
++	h, e = openCheckedUpdateHandle(src, windows.GENERIC_READ|windows.DELETE, updateShareReader, false)
++	if e != nil {
++		t.Fatal(e)
++	}
++	defer windows.CloseHandle(h)
++	var before, after windows.ByHandleFileInformation
++	if e = windows.GetFileInformationByHandle(h, &before); e != nil {
++		t.Fatal(e)
++	}
++	for _, bad := range []string{"CON", "NUL.exe", "..\\bad.exe", "dir/bad.exe", "file:stream"} {
++		if e = renameLockedUpdateFile(h, g.parent, bad); !errors.Is(e, errUpdateLocation) {
++			t.Fatal("unsafe leaf", bad, e)
++		}
++	}
++	if e = renameVerifiedUpdate(h, g.parent, windowsUpdateName); e != nil {
++		t.Fatal(e)
++	}
++	dest, e := openCheckedUpdateHandle(filepath.Join(dir, windowsUpdateName), windows.FILE_READ_ATTRIBUTES, windows.FILE_SHARE_READ|windows.FILE_SHARE_DELETE, false)
++	if e != nil {
++		t.Fatal(e)
++	}
++	defer windows.CloseHandle(dest)
++	if e = windows.GetFileInformationByHandle(dest, &after); e != nil {
++		t.Fatal(e)
++	}
++	if before.VolumeSerialNumber != after.VolumeSerialNumber || before.FileIndexHigh != after.FileIndexHigh || before.FileIndexLow != after.FileIndexLow {
++		t.Fatal("staged file identity changed")
++	}
++}
++
++// The obsolete call is compiled only into this test binary. Always use a
++// disposable current directory too: never let an old implementation that
++// mishandles the relative destination write to the source checkout.
++func TestNativeUpdateLegacyComparison(t *testing.T) {
++	for _, shape := range []string{"stage", "apply"} {
++		for _, api := range []string{"win32-exact", "win32-padded", "native"} {
++			t.Run(shape+"-"+api, func(t *testing.T) {
++				root := t.TempDir()
++				cwd := filepath.Join(root, "cwd")
++				if err := os.Mkdir(cwd, 0700); err != nil {
++					t.Fatal(err)
++				}
++				t.Chdir(cwd)
++				g, err := guardUpdateDirectory(root)
++				if err != nil {
++					t.Fatal("requires canonical local directory", err)
++				}
++				defer g.close()
++				srcDir, leaf, access := root, "backup.exe", uint32(windows.GENERIC_READ|windows.READ_CONTROL|windows.DELETE)
++				if shape == "stage" {
++					leaf, access = windowsUpdateName, windows.GENERIC_READ|windows.DELETE
++					srcDir = filepath.Join(root, "work")
++					if err = os.Mkdir(srcDir, 0700); err != nil {
++						t.Fatal(err)
++					}
++					work, e := openCheckedUpdateHandle(srcDir, windows.FILE_READ_ATTRIBUTES, windows.FILE_SHARE_READ|windows.FILE_SHARE_WRITE, true)
++					if e != nil {
++						t.Fatal(e)
++					}
++					defer windows.CloseHandle(work)
++				}
++				src := filepath.Join(srcDir, "synthetic")
++				if err = os.WriteFile(src, []byte("synthetic: never execute"), 0600); err != nil {
++					t.Fatal(err)
++				}
++				h, err := openCheckedUpdateHandle(src, access, windows.FILE_SHARE_READ, false)
++				if err != nil {
++					t.Fatal(err)
++				}
++				defer windows.CloseHandle(h)
++				if api == "native" {
++					if err = renameLockedUpdateFile(h, g.parent, leaf); err != nil {
++						t.Fatal("native rename", err)
++					}
++				} else {
++					units, e := windows.UTF16FromString(leaf)
++					if e != nil {
++						t.Fatal(e)
++					}
++					size := 20 + 2*len(units)
++					if api == "win32-padded" {
++						size += 2
++					}
++					buf := make([]byte, size)
++					binary.LittleEndian.PutUint64(buf[8:16], uint64(g.parent))
++					binary.LittleEndian.PutUint32(buf[16:20], uint32((len(units)-1)*2))
++					for i, v := range units {
++						binary.LittleEndian.PutUint16(buf[20+2*i:], v)
++					}
++					err = windows.SetFileInformationByHandle(h, windows.FileRenameInfo, &buf[0], uint32(len(buf)))
++					if err != nil {
++						var n syscall.Errno
++						if !errors.As(err, &n) {
++							t.Fatal(err)
++						}
++						t.Logf("CB-COMPARE %s %s Win32=%d", shape, api, uint32(n))
++						return
++					}
++				}
++				_, err = os.Lstat(filepath.Join(root, leaf))
++				if err != nil {
++					if api == "native" {
++						t.Fatal("native call did not preserve directory anchor", err)
++					}
++					t.Logf("CB-COMPARE %s %s wrong-destination", shape, api)
++					return
++				}
++				if _, e := os.Lstat(src); !errors.Is(e, os.ErrNotExist) {
++					t.Fatal("source path unexpectedly remains", e)
++				}
++				t.Logf("CB-COMPARE %s %s OK", shape, api)
++			})
++		}
++	}
++}
++
++// Production post-download code against a disposable local fixture only.
++// No network, DPAPI profile, executable launch or publisher credentials.
++func TestNativeUpdateFinalStage(t *testing.T) {
++	for _, tc := range []struct {
++		name string
++		want error
++	}{
++		{"publish", nil}, {"tamper", update.ErrIntegrity}, {"collision", errUpdateExists}, {"busy", windows.ERROR_SHARING_VIOLATION}, {"cancel", context.Canceled},
++	} {
++		t.Run(tc.name, func(t *testing.T) {
++			root := t.TempDir()
++			installed := filepath.Join(root, "剪桥 test.exe")
++			old := []byte("existing synthetic file")
++			if err := os.WriteFile(installed, old, 0600); err != nil {
++				t.Fatal(err)
++			}
++			g, err := guardInstalledUpdate(installed)
++			if err != nil {
++				t.Fatal(err)
++			}
++			defer g.close()
++			work, err := os.MkdirTemp(root, ".clipbridge-update-")
++			if err != nil {
++				t.Fatal(err)
++			}
++			h, err := openCheckedUpdateHandle(work, windows.FILE_READ_ATTRIBUTES, windows.FILE_SHARE_READ|windows.FILE_SHARE_WRITE, true)
++			if err != nil {
++				t.Fatal(err)
++			}
++			defer windows.CloseHandle(h)
++			data := peFixture()
++			candidate := update.Candidate{Manifest: syntheticStageManifest(t, data), Source: update.OfficialSource}
++			if tc.name == "tamper" {
++				data[len(data)-1] ^= 1
++			}
++			temp, err := os.CreateTemp(work, ".clipbridge-update-*")
++			if err != nil {
++				t.Fatal(err)
++			}
++			source := temp.Name()
++			_, err = temp.Write(data)
++			if err == nil {
++				err = temp.Sync()
++			}
++			closeErr := temp.Close()
++			if err != nil || closeErr != nil {
++				t.Fatal(err, closeErr)
++			}
++			dest := filepath.Join(root, windowsUpdateName)
++			sentinel := []byte("do not overwrite")
++			ctx, cancel := context.WithCancel(context.Background())
++			defer cancel()
++			switch tc.name {
++			case "collision":
++				if err = os.WriteFile(dest, sentinel, 0600); err != nil {
++					t.Fatal(err)
++				}
++			case "cancel":
++				cancel()
++			case "busy":
++				reader, e := openCheckedUpdateHandle(source, windows.GENERIC_READ, windows.FILE_SHARE_READ, false)
++				if e != nil {
++					t.Fatal(e)
++				}
++				defer windows.CloseHandle(reader)
++			}
++			saved := update.Staged{Path: source, Source: update.OfficialSource}
++			result, err := completeStagedUpdate(ctx, g, work, candidate, saved)
++			if !errors.Is(err, tc.want) {
++				t.Fatalf("wrong stage result: %v; diagnostic %s", err, messageUpdateError(err))
++			}
++			if tc.name == "busy" && !strings.Contains(messageUpdateError(err), "锁定更新文件（Win32 32）") {
++				t.Fatal(messageUpdateError(err))
++			}
++			if b, e := os.ReadFile(installed); e != nil || !bytes.Equal(b, old) {
++				t.Fatalf("original changed: %v", e)
++			}
++			got, e := os.ReadFile(dest)
++			switch tc.name {
++			case "publish":
++				if e != nil || !bytes.Equal(got, data) || result.path != dest || result.mirrored {
++					t.Fatal("wrong final artifact", e)
++				}
++				if _, e = os.Lstat(source); !errors.Is(e, os.ErrNotExist) {
++					t.Fatal("staging file did not move", e)
++				}
++			case "collision":
++				if e != nil || !bytes.Equal(got, sentinel) {
++					t.Fatal("existing candidate overwritten", e)
++				}
++			default:
++				if !errors.Is(e, os.ErrNotExist) || result.path != "" {
++					t.Fatal("unapproved candidate was published", e)
++				}
++			}
++		})
++	}
++}
+diff --git a/oss-source/windows/update_ui_windows.go b/oss-source/windows/update_ui_windows.go
+index f923133bfc39139ead3ee8544db3a5469705ef82..d66cea02b56bd65d64a2dc9083c68dc3e4a06089 100644
+--- a/oss-source/windows/update_ui_windows.go
++++ b/oss-source/windows/update_ui_windows.go
+@@ -270,7 +270,7 @@ func (a *ui) restartWithUpdate() {
+ 	u.busy = true
+ 	if err := launchUpdateApply(u.staged, u.approved.Manifest); err != nil {
+ 		u.busy = false
+-		u.result = messageUpdateError(err)
++		u.result = messageUpdateError(updateAt("准备重启", err))
+ 		if errors.Is(err, errAutoApply) {
+ 			u.result = "无法启动安全替换；旧版保留。可重新验证后手动替换。"
+ 		}
+@@ -378,13 +378,13 @@ func messageUpdateError(err error) string {
+ 	case errors.Is(err, update.ErrProxyTransport):
+ 		return "无法通过 Windows 代理连接更新线路。未绕过代理。"
+ 	case errors.Is(err, os.ErrPermission):
+-		return "更新目录不可写。请把剪桥移到当前用户可写的本机目录；不需要管理员权限。"
++		return updateDiagnostic(err)
+ 	case errors.Is(err, update.ErrSourceUnavailable):
+ 		return "可信发布线路暂不可用。请稍后重试，或改选官方源。"
+ 	case errors.Is(err, update.ErrFetch):
+ 		return "线路未通过安全检查；没有绕过 TLS、签名或文件校验。"
+ 	default:
+-		return "无法安全准备更新。旧版未改动；请检查目录权限或文件占用。"
++		return updateDiagnostic(err)
+ 	}
+ }
+ func (a *ui) applyUpdateResult(e updateResult) {
+@@ -396,6 +396,9 @@ func (a *ui) applyUpdateResult(e updateResult) {
+ 			u.candidate = update.Manifest{}
+ 			u.approved = update.Candidate{}
+ 		}
++		if e.kind == "folder" {
++			e.err = updateAt("核对已下载文件", e.err)
++		}
+ 		u.result = messageUpdateError(e.err)
+ 		a.redraw()
+ 		return
+diff --git a/oss-source/windows/update_windows.go b/oss-source/windows/update_windows.go
+index e027ebea984ead11da0a8ae4fb01b3c599d47e2b..065201e4be0a1c87152a4598685d6b1c5daa90ef 100644
+--- a/oss-source/windows/update_windows.go
++++ b/oss-source/windows/update_windows.go
+@@ -2,7 +2,6 @@ package main
+ 
+ import (
+ 	"context"
+-	"encoding/binary"
+ 	"encoding/json"
+ 	"errors"
+ 	"io"
+@@ -18,7 +17,6 @@ import (
+ const (
+ 	updateShareReader        = windows.FILE_SHARE_READ
+ 	updateDirFlags           = windows.FILE_FLAG_BACKUP_SEMANTICS | windows.FILE_FLAG_OPEN_REPARSE_POINT
+-	fileRenameInfoClass      = 3
+ 	fileDispositionInfoClass = 4
+ )
+ 
+@@ -90,25 +88,25 @@ func (s windowsUpdateStore) floor() (update.Floor, error) {
+ func (s windowsUpdateStore) check(ctx context.Context) (update.Candidate, error) {
+ 	floor, err := s.floor()
+ 	if err != nil {
+-		return update.Candidate{}, err
++		return update.Candidate{}, updateAt("读取版本记录", err)
+ 	}
+ 	cand, err := s.source.Check(ctx, windowsBuild, floor, time.Now())
+ 	if err != nil {
+-		return update.Candidate{}, err
++		return update.Candidate{}, updateAt("读取更新清单", err)
+ 	}
+ 	m := cand.Manifest
+ 	if floor != m.NextFloor() {
+ 		plain, err := json.Marshal(updateFloorState{Format: 1, Origin: windowsUpdateOrigin, Floor: m.NextFloor()})
+ 		if err != nil {
+-			return update.Candidate{}, err
++			return update.Candidate{}, updateAt("保存版本记录", err)
+ 		}
+ 		sealed, err := transform(plain, true)
+ 		clear(plain)
+ 		if err != nil {
+-			return update.Candidate{}, err
++			return update.Candidate{}, updateAt("保存版本记录", err)
+ 		}
+ 		if err = persistReleaseFloor(s.floorPath, sealed); err != nil {
+-			return update.Candidate{}, err
++			return update.Candidate{}, updateAt("保存版本记录", err)
+ 		}
+ 	}
+ 	return cand, nil
+@@ -200,7 +198,7 @@ func guardUpdateDirectory(dir string) (*updateDirGuard, error) {
+ 		h, err := openCheckedUpdateHandle(chain[i], windows.FILE_READ_ATTRIBUTES, windows.FILE_SHARE_READ|windows.FILE_SHARE_WRITE, true)
+ 		if err != nil {
+ 			g.close()
+-			return nil, errUpdateLocation
++			return nil, err
+ 		}
+ 		g.handles = append(g.handles, h)
+ 		g.parent = h
+@@ -232,36 +230,44 @@ func guardInstalledUpdate(exe string) (*updateDirGuard, error) {
+ 	installed, err := openCheckedUpdateHandle(exe, windows.FILE_READ_ATTRIBUTES, windows.FILE_SHARE_READ|windows.FILE_SHARE_WRITE, false)
+ 	if err != nil {
+ 		g.close()
+-		return nil, errUpdateLocation
++		return nil, err
+ 	}
+ 	g.handles = append(g.handles, installed)
+ 	return g, nil
+ }
+ 
+-func renameVerifiedUpdate(h, dir windows.Handle, base string) error {
+-	// FILE_RENAME_INFO for Windows x64. Use the retained verified handle
+-	// and an already-open folder. ReplaceIfExists (byte 0) stays false.
+-	if base != windowsUpdateName {
++// Use the native, directory-relative class used by Go's Windows Renameat,
++// not Win32 FileRenameInfo (3). Some Windows versions reject a non-NULL
++// RootDirectory on that wrapper. Do not retry with a path-based rename.
++func renameLockedUpdateFile(h, dir windows.Handle, leaf string) error {
++	if h == 0 || h == windows.InvalidHandle || !filepath.IsLocal(leaf) {
+ 		return errUpdateLocation
+ 	}
+-	name, err := windows.UTF16FromString(base)
+-	if err != nil {
+-		return err
+-	}
+-	n := len(name) * 2
+-	buffer := make([]byte, 20+n)
+-	binary.LittleEndian.PutUint64(buffer[8:16], uint64(dir))
+-	binary.LittleEndian.PutUint32(buffer[16:20], uint32(n-2)) // exclude UTF-16 NUL
+-	for i, v := range name {
+-		binary.LittleEndian.PutUint16(buffer[20+i*2:], v)
++	buf, ok := renameInfo64(uint64(dir), leaf)
++	if !ok {
++		return errUpdateLocation
+ 	}
+-	if err = windows.SetFileInformationByHandle(h, fileRenameInfoClass, &buffer[0], uint32(len(buffer))); err != nil {
+-		if errors.Is(err, windows.ERROR_FILE_EXISTS) || errors.Is(err, windows.ERROR_ALREADY_EXISTS) {
+-			return errUpdateExists
++	var status windows.IO_STATUS_BLOCK
++	// The verified file was opened synchronously, with DELETE access.
++	err := windows.NtSetInformationFile(h, &status, &buf[0], uint32(len(buf)), windows.FileRenameInformation)
++	if nt, ok := err.(windows.NTStatus); ok {
++		if nt == windows.STATUS_OBJECT_NAME_COLLISION {
++			return windows.ERROR_ALREADY_EXISTS
+ 		}
+-		return err
++		return nt.Errno()
++	}
++	return err
++}
++
++func renameVerifiedUpdate(h, dir windows.Handle, base string) error {
++	if base != windowsUpdateName {
++		return errUpdateLocation
++	}
++	err := renameLockedUpdateFile(h, dir, base)
++	if errors.Is(err, windows.ERROR_FILE_EXISTS) || errors.Is(err, windows.ERROR_ALREADY_EXISTS) {
++		return errUpdateExists
+ 	}
+-	return nil
++	return err
+ }
+ func removeStagedHandle(h windows.Handle) {
+ 	yes := byte(1)
+@@ -280,7 +286,7 @@ func (s windowsUpdateStore) stage(ctx context.Context, checked update.Candidate)
+ 	}
+ 	g, err := guardInstalledUpdate(exe)
+ 	if err != nil {
+-		return windowsStagedUpdate{}, err
++		return windowsStagedUpdate{}, updateAt("检查程序目录", err)
+ 	}
+ 	defer g.close()
+ 	dest := filepath.Join(g.dir, windowsUpdateName)
+@@ -288,13 +294,16 @@ func (s windowsUpdateStore) stage(ctx context.Context, checked update.Candidate)
+ 		return windowsStagedUpdate{}, errUpdateExists
+ 	}
+ 	if _, err = os.Lstat(dest); !errors.Is(err, os.ErrNotExist) {
++		if err != nil {
++			return windowsStagedUpdate{}, updateAt("检查更新目录", err)
++		}
+ 		return windowsStagedUpdate{}, errUpdateExists
+ 	}
+ 	// Keep the exact signed Candidate approved in UI. Re-check the common
+ 	// rollback floor and freshness without fetching a new route decision.
+ 	high, err := s.floor()
+ 	if err != nil {
+-		return windowsStagedUpdate{}, err
++		return windowsStagedUpdate{}, updateAt("核对版本记录", err)
+ 	}
+ 	m := checked.Manifest
+ 	if m.Target != update.WindowsTarget || m.Build <= windowsBuild || m.NextFloor() != high {
+@@ -305,25 +314,36 @@ func (s windowsUpdateStore) stage(ctx context.Context, checked update.Candidate)
+ 	}
+ 	work, err := os.MkdirTemp(g.dir, ".clipbridge-update-")
+ 	if err != nil {
+-		return windowsStagedUpdate{}, err
++		return windowsStagedUpdate{}, updateAt("创建暂存目录", err)
+ 	}
+ 	defer os.Remove(work) // Never recursively delete; an unexpected file remains untouched.
+ 	dir, err := openCheckedUpdateHandle(work, windows.FILE_READ_ATTRIBUTES, windows.FILE_SHARE_READ|windows.FILE_SHARE_WRITE, true)
+ 	if err != nil {
+-		return windowsStagedUpdate{}, errUpdateLocation
++		return windowsStagedUpdate{}, updateAt("验证暂存目录", err)
+ 	}
+ 	defer windows.CloseHandle(dir)
+ 	saved, err := s.source.Stage(ctx, checked, work)
+ 	if err != nil {
+-		return windowsStagedUpdate{}, err
++		return windowsStagedUpdate{}, updateAt("下载并写入", err)
+ 	}
++	return completeStagedUpdate(ctx, g, work, checked, saved)
++}
++
++// Called while both directory guards are still held. The caller has already
++// verified the shared floor and downloaded this exact signed candidate.
++// Recheck the bytes by locked handle before publishing in the guarded folder.
++func completeStagedUpdate(ctx context.Context, g *updateDirGuard, work string, checked update.Candidate, saved update.Staged) (windowsStagedUpdate, error) {
++	if filepath.Dir(work) != g.dir || !strings.HasPrefix(filepath.Base(work), ".clipbridge-update-") {
++		return windowsStagedUpdate{}, errUpdateLocation
++	}
++	dest := filepath.Join(g.dir, windowsUpdateName)
+ 	staged := saved.Path
+ 	if filepath.Dir(staged) != work || !strings.HasPrefix(filepath.Base(staged), ".clipbridge-update-") {
+ 		return windowsStagedUpdate{}, errUpdateLocation
+ 	}
+ 	stable, err := openCheckedUpdateHandle(staged, windows.GENERIC_READ|windows.DELETE, updateShareReader, false)
+ 	if err != nil {
+-		return windowsStagedUpdate{}, err
++		return windowsStagedUpdate{}, updateAt("锁定更新文件", err)
+ 	}
+ 	f := os.NewFile(uintptr(stable), staged)
+ 	kept := false
+@@ -334,7 +354,7 @@ func (s windowsUpdateStore) stage(ctx context.Context, checked update.Candidate)
+ 		f.Close()
+ 	}()
+ 	if err = update.CheckArtifact(f, checked.Manifest); err != nil {
+-		return windowsStagedUpdate{}, err
++		return windowsStagedUpdate{}, updateAt("再次校验更新包", err)
+ 	}
+ 	if err = checkUpdatePE(f, checked.Manifest.Size); err != nil {
+ 		return windowsStagedUpdate{}, err
+@@ -353,7 +373,7 @@ func (s windowsUpdateStore) stage(ctx context.Context, checked update.Candidate)
+ 		return windowsStagedUpdate{}, update.ErrClock
+ 	}
+ 	if err = renameVerifiedUpdate(stable, g.parent, windowsUpdateName); err != nil {
+-		return windowsStagedUpdate{}, err
++		return windowsStagedUpdate{}, updateAt("保存更新文件", err)
+ 	}
+ 	kept = true
+ 	return windowsStagedUpdate{dest, saved.Source == update.MirrorSource}, nil
