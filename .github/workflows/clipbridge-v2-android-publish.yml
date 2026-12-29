@@ -25,7 +25,75 @@ concurrency:
   group: clipbridge-v2-publish-main
   cancel-in-progress: false
 jobs:
+  # Use GitHub's documented authenticated API quota with a separate read-only job token.
+  # Metadata output contains only validated public fields; the token never reaches downloads or the write job.
+  metadata:
+    if: github.repository == '2495108914y-beep/ClipBridge' && github.ref == 'refs/heads/main'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    permissions:
+      contents: read
+    outputs:
+      metadata_b64: ${{ steps.read_metadata.outputs.metadata_b64 }}
+    steps:
+      - name: Read fixed release metadata with a read-only GitHub Actions token
+        id: read_metadata
+        shell: python
+        env:
+          RELEASE_TAG: ${{ inputs.release_tag }}
+          CB_RELEASE_READ_TOKEN: ${{ github.token }}
+        run: |
+          import base64, json, os, re, sys
+          from urllib.request import Request, HTTPRedirectHandler, build_opener
+          
+          REPO='2495108914y-beep/ClipBridge'
+          TAG='v1.8.7-android'
+          API='https://api.github.com/repos/'+REPO+'/releases/tags/'+TAG
+          ORIGIN='https://github.com/'+REPO
+          NAMES={'ClipBridge-Android.apk':64<<20,'stable-android.cbu':2048,'beta-android.cbu':2048}
+          def check(ok, msg):
+              if not ok: raise ValueError(msg)
+          class NoRedirect(HTTPRedirectHandler):
+              def redirect_request(self,*args):
+                  raise ValueError('release metadata redirect refused')
+          def fetch_metadata(url,token):
+              check(url==API,'unapproved release metadata URL')
+              check(re.fullmatch(r'[A-Za-z0-9_-]{16,512}',token or '') is not None,'metadata job token unavailable')
+              req=Request(url,headers={'User-Agent':'ClipBridge-publisher/2','Accept':'application/vnd.github+json','Accept-Encoding':'identity'})
+              req.add_unredirected_header('Authorization','Bearer '+token)
+              with build_opener(NoRedirect()).open(req,timeout=45) as src:
+                  check(src.status==200 and src.geturl()==API and src.headers.get('Content-Encoding','identity')=='identity','unexpected metadata reply')
+                  raw=src.read((1<<20)+1)
+              check(0<len(raw)<=1<<20,'metadata response size')
+              return json.loads(raw)
+          def narrow(r):
+              check(isinstance(r,dict) and r.get('tag_name')==TAG and r.get('draft') is False and r.get('prerelease') is False and r.get('html_url')==ORIGIN+'/releases/tag/'+TAG and isinstance(r.get('assets'),list),'release identity')
+              assets=[]
+              for name,cap in sorted(NAMES.items()):
+                  found=[a for a in r['assets'] if isinstance(a,dict) and a.get('name')==name]
+                  check(len(found)==1,'release asset missing or duplicate')
+                  a=found[0];size=a.get('size');digest=a.get('digest')
+                  check(type(size) is int and 0<size<=cap and a.get('state')=='uploaded' and a.get('browser_download_url')==ORIGIN+'/releases/download/'+TAG+'/'+name,'release asset identity')
+                  check(digest is None or (isinstance(digest,str) and re.fullmatch('sha256:[0-9a-f]{64}',digest) is not None),'invalid GitHub asset digest')
+                  assets.append({'name':name,'size':size,'state':'uploaded','browser_download_url':a['browser_download_url'],'digest':digest})
+              return {'tag_name':TAG,'draft':False,'prerelease':False,'html_url':r['html_url'],'assets':assets}
+          def main():
+              check(os.environ.get('GITHUB_REPOSITORY')==REPO and os.environ.get('GITHUB_REF')=='refs/heads/main' and os.environ.get('GITHUB_EVENT_NAME')=='workflow_dispatch' and os.environ.get('RELEASE_TAG')==TAG,'unapproved release repository/branch/event/tag')
+              token=os.environ.pop('CB_RELEASE_READ_TOKEN','')
+              record=narrow(fetch_metadata(API,token))
+              del token
+              out=base64.b64encode(json.dumps(record,separators=(',',':'),sort_keys=True).encode('ascii')).decode('ascii')
+              check(len(out)<=16384,'public metadata output too large')
+              with open(os.environ['GITHUB_OUTPUT'],'a',encoding='ascii') as f:f.write('metadata_b64='+out+'\n')
+              print('Fixed GitHub release metadata read with the contents:read job token.')
+          if __name__=='__main__':
+              try:main()
+              except Exception as ex:
+                  # Do not expose request headers, token, response or exception payload.
+                  if hasattr(ex,'code'):sys.exit('Authenticated fixed release metadata request failed with HTTP '+str(ex.code)+'; stop.')
+                  sys.exit('Fixed release metadata unavailable or invalid; stop.')
   release:
+    needs: metadata
     if: github.repository == '2495108914y-beep/ClipBridge' && github.ref == 'refs/heads/main'
     runs-on: ubuntu-24.04
     timeout-minutes: 15
@@ -44,6 +112,7 @@ jobs:
         env:
           RELEASE_TAG: ${{ inputs.release_tag }}
           MODE: ${{ inputs.mode }}
+          RELEASE_META_B64: ${{ needs.metadata.outputs.metadata_b64 }}
         run: |
           import base64, hashlib, json, os, re, shutil, stat, subprocess, tempfile, time
           from pathlib import Path
@@ -95,9 +164,11 @@ jobs:
                       size+=len(chunk); check(size<=cap,'download exceeded cap'); f.write(chunk)
                   check(size>0, 'empty download')
           def release_inputs(tmp):
-              meta = tmp/'release.json'
-              fetch('https://api.github.com/repos/'+REPO+'/releases/tags/'+TAG, meta, 1<<20)
-              r=json.loads(meta.read_bytes())
+              # Release details were read by the separate read-only job. This job never sends
+              # a GitHub token to release assets, CDN, Pages or the metadata endpoint.
+              encoded=os.environ.pop('RELEASE_META_B64','')
+              check(0<len(encoded)<=16384,'missing or oversized public release metadata')
+              r=json.loads(base64.b64decode(encoded,validate=True))
               check(r['tag_name']==TAG and r['draft'] is False and r['prerelease'] is False and r['html_url']==ORIGIN+'/releases/tag/'+TAG, 'release identity')
               names = {leaf:cap for _,leaf,cap in TARGETS.values()}
               names.update({f'{t}-{p}.cbu':2048 for t in TRACKS for p in TARGETS})
