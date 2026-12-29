@@ -2,10 +2,10 @@ CBU1
 product=clipbridge
 track=beta
 target=android
-version=1.8.7
-build=15
-published=1798549314
-expires=1799672514
-size=369803
-sha256=7eaee9e89184c19a89ac0466f2d82b62a8b130ab987e6497648d88fe838da7b8
-sig=MEYCIQDeKPnR9tJ_srD0zJlv5hF2lcmisdUUWSABTuXBuKzcQwIhALlwIxAijCv2EDQNB6OVWqCm3FWcE6flN2GbAV7tKcWo
+version=1.8.8
+build=16
+published=1798552722
+expires=1799675922
+size=373899
+sha256=1285c14ac1f7f45f2f4dd6c9fc125e76e88ca79b752b4655ff7e0d8f538d4666
+sig=MEUCIHWcP5PdGHsO81QQnrx2te3QAP91Bs13DFq3YVTvauzBAiEAyk3p0naXtH2LJKoxDExlFklynyvwwlZRYnNsojH-wzg
