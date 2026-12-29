@@ -1,0 +1,215 @@
+# First generation-2 stable release only. Change the reviewed pins before publishing another version.
+# Maintainer: attach the six platform/track assets to public non-prerelease v1.8.6 first.
+# The signed Windows update payload is the application EXE, not the separate Setup bootstrap.
+# Run publish against main. GITHUB_TOKEN pushes do not start branch-sourced Pages builds.
+# After a successful push, re-run the repository's last successful "pages build and deployment"
+# on main (builds its latest commit); when that finishes, run this workflow in verify-live mode.
+# A green publish is NOT a live deployment. A green verify-live checks all eight HTTPS objects.
+name: ClipBridge V2 publish and verify
+on:
+  workflow_dispatch:
+    inputs:
+      release_tag:
+        description: Previously reviewed public stable release tag
+        type: choice
+        required: true
+        options: [v1.8.6]
+      mode:
+        description: Publish to main, or independently verify the live Pages files
+        type: choice
+        required: true
+        default: verify-live
+        options: [verify-live, publish]
+permissions: {}
+concurrency:
+  group: clipbridge-v2-publish-main
+  cancel-in-progress: false
+jobs:
+  release:
+    if: github.repository == '2495108914y-beep/ClipBridge' && github.ref == 'refs/heads/main'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    permissions:
+      contents: write
+    steps:
+      - name: Check out dispatched main revision (no stored credentials)
+        uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683 # v4.2.2
+        with:
+          ref: ${{ github.sha }}
+          persist-credentials: false
+          lfs: false
+          submodules: false
+      - name: Independently verify the public release and prepare or check its eight files
+        shell: python
+        env:
+          RELEASE_TAG: ${{ inputs.release_tag }}
+          MODE: ${{ inputs.mode }}
+        run: |
+          import base64, hashlib, json, os, re, shutil, stat, subprocess, tempfile, time
+          from pathlib import Path
+          from urllib.parse import urlsplit
+          from urllib.request import Request, HTTPRedirectHandler, build_opener
+          
+          REPO = '2495108914y-beep/ClipBridge'
+          TAG = 'v1.8.6'
+          VER = '1.8.6'
+          SITE = 'https://2495108914y-beep.github.io/ClipBridge'
+          ORIGIN = 'https://github.com/' + REPO
+          PUB = b'''-----BEGIN PUBLIC KEY-----
+          MFkwEwYHKoZIzj0CAQYIKoZIzj0DAQcDQgAE72SljDEJaVt1iFIIuUHpxKE7IXk5
+          z9KYZRWhL9aFhflWKO6lgwX7Qg1V6YbfJEcAIbXpErJtZk1U7FMiwfGbzA==
+          -----END PUBLIC KEY-----
+          '''
+          SPKI = '7042433b522ee096810355f75c328e1f0801ba9747d7ebc52c595b47586ebf81'
+          APK_CERT = '455a558d8d940de3d0e17e4a8bd388dc1189bd71e5884f3cd2dc45a82129903c'
+          TARGETS = {'windows-x64': (10806,'ClipBridge-Windows-x64.exe', 128<<20),
+                     'android': (14,'ClipBridge-Android.apk', 64<<20)}
+          TRACKS = ('stable', 'beta')
+          NUM = rb'[1-9][0-9]{0,11}'
+          BODY = re.compile(rb'CBU1\nproduct=clipbridge\ntrack=(stable|beta)\ntarget=(windows-x64|android)\nversion=((?:0|[1-9][0-9]{0,3})(?:\.(?:0|[1-9][0-9]{0,3})){2})\nbuild=('+NUM+rb')\npublished=('+NUM+rb')\nexpires=('+NUM+rb')\nsize=('+NUM+rb')\nsha256=([a-f0-9]{64})\nsig=([A-Za-z0-9_-]{11,96})\n')
+          def check(ok, reason):
+              if not ok: raise ValueError(reason)
+          def sha(data): return hashlib.sha256(data).hexdigest()
+          def filehash(p):
+              with p.open('rb') as f: return hashlib.file_digest(f,'sha256').hexdigest()
+          def run(*args, data=None):
+              return subprocess.check_output(args, input=data, stderr=subprocess.PIPE, timeout=120)
+          class Gate(HTTPRedirectHandler):
+              def __init__(self, hosts): self.hosts = hosts
+              def redirect_request(self, req, fp, code, msg, headers, url):
+                  u = urlsplit(url)
+                  check(u.scheme=='https' and u.netloc in self.hosts, 'unexpected CDN redirect')
+                  return super().redirect_request(req, fp, code, msg, headers, url)
+          def fetch(url, out, cap, hosts=()):
+              # No tokens, no local file URLs, no arbitrary destinations; Pages never redirects.
+              req = Request(url, headers={'User-Agent':'ClipBridge-publisher/2','Accept-Encoding':'identity'})
+              with build_opener(Gate(hosts)).open(req, timeout=45) as src, out.open('xb') as f:
+                  check(src.status==200 and src.headers.get('Content-Encoding','identity')=='identity','unexpected HTTP response')
+                  size=0
+                  while chunk:=src.read(min(1024*1024,cap-size+1)):
+                      size+=len(chunk); check(size<=cap,'download exceeded cap'); f.write(chunk)
+                  check(size>0, 'empty download')
+          def release_inputs(tmp):
+              meta = tmp/'release.json'
+              fetch('https://api.github.com/repos/'+REPO+'/releases/tags/'+TAG, meta, 1<<20)
+              r=json.loads(meta.read_bytes())
+              check(r['tag_name']==TAG and r['draft'] is False and r['prerelease'] is False and r['html_url']==ORIGIN+'/releases/tag/'+TAG, 'release identity')
+              names = {leaf:cap for _,leaf,cap in TARGETS.values()}
+              names.update({f'{t}-{p}.cbu':2048 for t in TRACKS for p in TARGETS})
+              for name,cap in names.items():
+                  found=[a for a in r['assets'] if a.get('name')==name]
+                  check(len(found)==1,'missing/duplicate asset: '+name)
+                  a=found[0]; url=ORIGIN+'/releases/download/'+TAG+'/'+name
+                  check(a.get('browser_download_url')==url and a.get('state')=='uploaded' and 0<a['size']<=cap,'asset metadata: '+name)
+                  out=tmp/name; fetch(url,out,a['size'],{'release-assets.githubusercontent.com','objects.githubusercontent.com','github-releases.githubusercontent.com'})
+                  check(out.stat().st_size==a['size'],'size mismatch: '+name)
+                  if a.get('digest'): check(a['digest']=='sha256:'+filehash(out),'GitHub digest mismatch: '+name)
+          def signed(raw, t, p, key, tmp, now=None):
+              check(0<len(raw)<=2048,'manifest size')
+              m=BODY.fullmatch(raw); check(m is not None,'noncanonical CBU1')
+              track,platform,ver,b,pub,exp,size,digest,sig=m.groups()
+              check((track.decode(),platform.decode())==(t,p),'wrong signed channel/platform')
+              build,published,expires,n=map(int,(b,pub,exp,size))
+              check(build<=2100000000 and n<=TARGETS[p][2] and 0<expires-published<=14*86400,'bad signed bounds')
+              if now is not None: check(expires>now and published<=now+300,'manifest expired or future')
+              signature=base64.urlsafe_b64decode(sig+b'='*((-len(sig))%4))
+              check(8<=len(signature)<=72 and base64.urlsafe_b64encode(signature).rstrip(b'=')==sig,'noncanonical signature')
+              sf=tmp/'signature.der'; sf.write_bytes(signature)
+              run('openssl','dgst','-sha256','-verify',str(key),'-signature',str(sf),data=raw[:m.start(9)-4])
+              return (build,published,expires,n,digest.decode(),ver.decode())
+          def apk_id(path):
+              tools=Path(os.environ['ANDROID_HOME'])/'build-tools'/'35.0.0'
+              # Production APK must be cryptographically valid and have exactly the pinned signer.
+              s=run(str(tools/'apksigner'),'verify','--verbose','--print-certs',str(path)).decode()
+              signers=re.findall(r'^Signer #\d+ certificate SHA-256 digest: ([0-9a-fA-F]{64})$',s,re.M)
+              check([i.lower() for i in signers]==[APK_CERT], 'unexpected APK signer(s)')
+              check(re.search(r'^Verified using v(?:2|3|3\.1) scheme .*: true$',s,re.M),'APK v2+ signature required')
+              badging=run(str(tools/'aapt'),'dump','badging',str(path)).splitlines()
+              check(len(badging)>0 and re.match(rb"^package: name='app\.clipbridge\.v2' versionCode='14' versionName='1\.8\.6'(?: |$)",badging[0]),'unexpected APK package/build/version')
+          def safe_path(root, rel):
+              # Reject tracked symlinks, non-directory parents and non-regular targets, even if dangling.
+              path=root
+              for i,part in enumerate(rel.parts):
+                  check(part not in ('','..','.') and not rel.is_absolute(),'unsafe path')
+                  path=path/part
+                  try: mode=path.lstat().st_mode
+                  except FileNotFoundError: continue
+                  check(stat.S_ISREG(mode) if i==len(rel.parts)-1 else stat.S_ISDIR(mode),'unsafe checkout entry: '+str(rel))
+              return path
+          def manifest_path(t,p): return Path('docs','v2','updates',t,p+'.cbu')
+          def payload_path(t,p):
+              b,leaf,_=TARGETS[p]
+              return Path('docs','v2','releases',t,str(b),leaf)
+          def plan(tmp, key, now, root=None):
+              # root=None in live mode: compare the currently served files to independently verified Release inputs.
+              ops={}
+              for p,(b,leaf,cap) in TARGETS.items():
+                  f=tmp/leaf; size=f.stat().st_size; digest=filehash(f)
+                  for t in TRACKS:
+                      mf=tmp/(t+'-'+p+'.cbu'); raw=mf.read_bytes()
+                      n=signed(raw,t,p,key,tmp,now)
+                      check((n[0],n[3],n[4],n[5])==(b,size,digest,VER),'wrong version/build/size/digest: '+str(mf.name))
+                      ar=payload_path(t,p); mr=manifest_path(t,p)
+                      if root is not None:
+                          ex=safe_path(root,ar); em=safe_path(root,mr)
+                          if ex.exists(): check(ex.stat().st_size==size and filehash(ex)==digest,'immutable payload conflict')
+                          if em.exists():
+                              check(em.stat().st_size<=2048,'existing manifest too large')
+                              old=signed(em.read_bytes(),t,p,key,tmp)
+                              check(n[0]>=old[0] and n[1]>=old[1] and n[2]>=old[2], 'manifest rollback')
+                              if n[0]==old[0]: check(n[3:]==old[3:],'same-build mutation')
+                      ops[ar]=f; ops[mr]=mf
+              check(len(ops)==8,'path collision')
+              return ops
+          def main():
+              check(os.environ.get('RELEASE_TAG')==TAG,'unapproved release tag')
+              check(os.environ.get('GITHUB_REPOSITORY')==REPO and os.environ.get('GITHUB_REF')=='refs/heads/main','wrong repository/branch')
+              mode=os.environ.get('MODE'); check(mode in ('publish','verify-live'),'invalid mode')
+              with tempfile.TemporaryDirectory() as td:
+                  tmp=Path(td); key=tmp/'publisher.pem'; key.write_bytes(PUB)
+                  check(sha(run('openssl','pkey','-pubin','-in',str(key),'-outform','DER'))==SPKI,'incorrect embedded key')
+                  release_inputs(tmp); apk_id(tmp/TARGETS['android'][1])
+                  root=Path.cwd() if mode=='publish' else None
+                  if root is not None:
+                      check(run('git','status','--porcelain=v1','--untracked-files=all')==b'','unclean checkout')
+                      check(run('git','rev-parse','HEAD').decode().strip()==os.environ['GITHUB_SHA'],'checkout changed since dispatch')
+                  ops=plan(tmp,key,int(time.time()),root)
+                  if mode=='verify-live':
+                      for i,(rel,expected) in enumerate(ops.items()):
+                          out=tmp/('live-'+str(i)); url=SITE+'/'+rel.relative_to('docs').as_posix()
+                          fetch(url,out,expected.stat().st_size)
+                          check(out.stat().st_size==expected.stat().st_size and filehash(out)==filehash(expected),'live content mismatch: '+url)
+                          print('Verified live:',url,filehash(out))
+                      return
+                  for rel,src in ops.items():
+                      d=safe_path(root,rel)
+                      if d.exists() and d.stat().st_size==src.stat().st_size and filehash(d)==filehash(src): continue
+                      d.parent.mkdir(parents=True,exist_ok=True)
+                      # Atomic file replacements in an ephemeral working tree. Public visibility is a single Git commit.
+                      with tempfile.NamedTemporaryFile(dir=d.parent,delete=False) as f, src.open('rb') as r:
+                          shutil.copyfileobj(r,f); staged=f.name
+                      os.chmod(staged,0o644); os.replace(staged,d)
+                  run('git','add','-f','--',*(str(i) for i in ops))
+                  changes=set(run('git','diff','--cached','--name-only','-z').split(b'\0'))-{b''}
+                  check(changes.issubset({str(i).encode() for i in ops}),'unexpected staged path')
+                  if changes:
+                      run('git','-c','user.name=github-actions[bot]','-c','user.email=41898282+github-actions[bot]@users.noreply.github.com','-c','core.hooksPath=/dev/null','commit','-m','Publish verified ClipBridge V2 '+VER+' channel files')
+                  print('Prepared:',len(changes),'changed files. This is not evidence of Pages deployment.')
+          if __name__=='__main__': main()
+      - name: Push one fast-forward commit, without forcing, using an ephemeral credential
+        if: inputs.mode == 'publish'
+        shell: bash
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          if test "$(git rev-parse HEAD)" = "$GITHUB_SHA"; then
+            echo 'Exact signed publication was already committed; verify the public URLs separately.'
+            exit 0
+          fi
+          test "$(git rev-parse HEAD^)" = "$GITHUB_SHA"
+          test "$(git remote get-url origin)" = "https://github.com/2495108914y-beep/ClipBridge"
+          auth="$(printf 'x-access-token:%s' "$GH_TOKEN" | base64 -w0)"
+          echo "::add-mask::$auth"
+          GIT_CONFIG_COUNT=1 GIT_CONFIG_KEY_0=http.https://github.com/.extraheader GIT_CONFIG_VALUE_0="AUTHORIZATION: basic $auth" git push --no-verify origin HEAD:refs/heads/main
+          echo 'Commit pushed. Re-run Pages build and deployment, then run verify-live.'
