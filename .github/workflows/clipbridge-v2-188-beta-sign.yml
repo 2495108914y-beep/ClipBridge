@@ -1,0 +1,711 @@
+# Isolated fixed-input signer for the Android 1.8.8 beta ONLY.
+# Existing public update publisher is separate and does not possess signing keys.
+# No PR triggers, no self-hosted runner, no checkout or unreviewed inputs.
+# production-signing must be configured with main-only deployment + owner approval.
+# Public repo build artifact contains authenticated ciphertext only, not unsigned APK.
+# Source ZIP, SDK archives, all Maven dependencies in reviewed build.sh, action commits and both production identity pins are fixed.
+# Transport RSA cert expires 2027-02-27T12:35:36Z; rotate this disposable encryption-only key, not the production signers.
+# No code-signing operation here confers Authenticode trust.
+name: ClipBridge V2 1.8.8 beta build and isolated sign
+on:
+  workflow_dispatch:
+    inputs:
+      release_tag:
+        type: choice
+        description: Fixed reviewed source and release
+        required: true
+        options: [v1.8.8-beta.1]
+permissions:
+  contents: read
+env:
+  RELEASE_TAG: ${{ inputs.release_tag }}
+concurrency:
+  group: clipbridge-v2-publish-main
+  cancel-in-progress: false
+jobs:
+  build:
+    if: github.repository == '2495108914y-beep/ClipBridge' && github.repository_id == '1499582518' && github.repository_owner_id == '369980187' && github.ref == 'refs/heads/main' && github.event_name == 'workflow_dispatch'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 20
+    outputs:
+      artifact_id: ${{ steps.encrypted.outputs.artifact-id }}
+      apk_sha: ${{ steps.reviewed.outputs.apk_sha }}
+      apk_size: ${{ steps.reviewed.outputs.apk_size }}
+      encrypted_sha: ${{ steps.reviewed.outputs.encrypted_sha }}
+      source_sha: ${{ steps.reviewed.outputs.source_sha }}
+      build_attempt: ${{ steps.reviewed.outputs.build_attempt }}
+    steps:
+      - name: Rebuild reviewed exact sources; no production secrets
+        id: reviewed
+        shell: python
+        run: |
+          import base64, hashlib, os, re, stat, subprocess, sys, tempfile, time, zipfile
+          from pathlib import Path
+          from urllib.request import Request, HTTPRedirectHandler, build_opener
+          
+          REPO='2495108914y-beep/ClipBridge'
+          TAG='v1.8.8-beta.1'
+          VER='1.8.8'
+          BUILD=16
+          SOURCE_COMMIT='c7c68831a1b737adcd638862182bb56723eba31e'
+          SOURCE_PATH='ClipBridge-1.8.8-Combined-Final-Source.zip'
+          SOURCE_SHA='a87195d22f5cdc110c1c076b78a712b8e25a60d16c92046ce733cd0947094e30'
+          SDK_SHA='bd3a4966912eb8b30ed0d00b0cda6b6543b949d5ffe00bea54c04c81e1561d88'
+          SDK_URL='https://dl.google.com/android/repository/build-tools_r35_linux.zip'
+          SPKI='7042433b522ee096810355f75c328e1f0801ba9747d7ebc52c595b47586ebf81'
+          APK_CERT='455a558d8d940de3d0e17e4a8bd388dc1189bd71e5884f3cd2dc45a82129903c'
+          ORIGIN='https://2495108914y-beep.github.io/ClipBridge'
+          PUB=b'''-----BEGIN PUBLIC KEY-----
+          MFkwEwYHKoZIzj0CAQYIKoZIzj0DAQcDQgAE72SljDEJaVt1iFIIuUHpxKE7IXk5
+          z9KYZRWhL9aFhflWKO6lgwX7Qg1V6YbfJEcAIbXpErJtZk1U7FMiwfGbzA==
+          -----END PUBLIC KEY-----
+          '''
+          TRANSPORT_CERT=b'''-----BEGIN CERTIFICATE-----
+          MIIEDjCCAnagAwIBAgIULQjhFuxNaGbLz9bNnO3FH/+hVVMwDQYJKoZIhvcNAQEL
+          BQAwMDEuMCwGA1UEAwwlQ2xpcEJyaWRnZSBDSSBpbnB1dCB0cmFuc3BvcnQgb25s
+          eSB2MTAeFw0yNjEyMjkxMjMwMzZaFw0yNzAyMjcxMjM1MzZaMDAxLjAsBgNVBAMM
+          JUNsaXBCcmlkZ2UgQ0kgaW5wdXQgdHJhbnNwb3J0IG9ubHkgdjEwggGiMA0GCSqG
+          SIb3DQEBAQUAA4IBjwAwggGKAoIBgQDQZLfF5QyyiGYQlM+XI5v3N5KoZ3TmP2q+
+          Q2fOP7vxeycA3NImnCuHrLKqOPj+pztT2UOYpyV3d4+vztoofueV8PPuh6Q/f9y3
+          FtqGgupIBtMVp32FPnabIUTmQ1ZcmMoUrJD/N6cM+X3MBupkSUMlTA6j5gY3ojAJ
+          le2KoxWZ1dVuh45mxnjk5uubJN92rMsmp2LcipLpjbqZbEuTdAx4JGyDR1C78AII
+          1Fcb8iW4Q3m+9j8BSSut3wlwNcQ/exigjrWmu28Qd/8cYE+3BX176h45AkEz4RQ1
+          fv8/il2xkk6f5Fh+zkvpsffJbAEirFuiTZTvRavxmTATqIGubAx+yNfm/fPoXgY5
+          +I3zTUHi3ey2Kgb4juB3c4X/n0qtVFXvR1Ib7YgfjdXGCyutJVKo+jETaUwtgC4P
+          NHKmxVb59ip1MR2y8wB2Jx/apQ0hs225QG8Xr597rmZfcMagDVALn/xVFAuyODU8
+          j1X+9FgfbOmuBF11iL4nvc0L0+gH6BcCAwEAAaMgMB4wDAYDVR0TAQH/BAIwADAO
+          BgNVHQ8BAf8EBAMCBSAwDQYJKoZIhvcNAQELBQADggGBABJc6vq4EYgpDJZfL8je
+          MMeLO5hqQ+ZGshp3Jgm5daIy1yZt9RP+iRQL6MhfffrrRXXlqyb0pxO10XVaPLa6
+          YtnSCVnGwfphZWkUekyk9tPE9kejdzaPDUtr0ZAv96D4NvjfRY2eTelZc9uLQQbm
+          A5kZcTPI60eNN/t5rApdQskWjkoIByJMbBljAYQ0zd5wOe1euWEbO78Rk6gXxUlj
+          z0yakcr7piJS04ghq2BRrxrBvop02pber8bh2fmArD7c6xe6P0m7KgLBuYy2xeSZ
+          nP69PU9ck5e+4gTh4T6ycIaN6PYt9zPBR+TaOScUJrt52vvnt3JyNuDkUWT7wUAg
+          syr0ow9NezWrKhcr+wm17z9HQ+t4GxGhlwmHA2eC8lp168g3MGingJvgg8Aco0za
+          pcTTSxztNfBZxbdbZrjI27MeDQRVRjin/gwwfm9/XCYTuA5BVHpKYRLTbihRiRKD
+          j6kk2wqhtKJCiClfIqAP2ZwNKyPXmxg3K24AG+HiLwvoIw==
+          -----END CERTIFICATE-----
+          '''
+          TRANSPORT_CERT_SHA='cc99f19cf472c6c80f5c0bf4aaaae886de6dff79b104b13b4ca52b58ee03bb91'
+          PREVIOUS={
+              'android':('669a5c098426dba4ed44fd866fd852f708c1720c13a26e0b3e5d4412a6141c05',298,15,'1.8.7'),
+              'windows-x64':('6ca263d9ff0920e07933617de83355436cc341ed5c7a822e6bf846c41b80ee5d',304,10806,'1.8.6'),
+          }
+          WINDOWS={
+              'ClipBridge-Windows-x64.exe':(8412160,'02d30a1b064d004c2f4348d39ca6c825ac9070d2f3a3378bfa39bdf6b01820cb'),
+              'ClipBridge-Windows-1.8.8-x64-Setup.exe':(4025294,'c6977737f811dce4e34a46272c0f9ff4c8e9dcd7785c9e90983918a2f77475cd'),
+              'ClipBridge-Windows-1.8.8-Channels-Portable-UNSIGNED.zip':(3470310,'07dbf0fa4ce8f6496c689255156f99f0519ec39ffbb5e69b6d7f2bba0e7dc306'),
+          }
+          SOURCE_SIZE=3032106
+          SECRETS=('CB_ANDROID_KEYSTORE_B64','CB_ANDROID_KEYSTORE_PASSWORD','CB_ANDROID_KEY_ALIAS',
+                   'CB_ANDROID_KEY_PASSWORD','CB_UPDATE_ECDSA_PKCS8_B64','CB_SIGNING_INPUT_TRANSPORT_PKCS8_B64')
+          class Refuse(ValueError): pass
+          def check(ok,name):
+              if not ok: raise Refuse(name)
+          def sha(data):return hashlib.sha256(data).hexdigest()
+          def filehash(p):
+              with p.open('rb') as f: return hashlib.file_digest(f,'sha256').hexdigest()
+          def regular(p):
+              return p.is_file() and not p.is_symlink()
+          def env_guard():
+              check(os.environ.get('GITHUB_REPOSITORY')==REPO and os.environ.get('GITHUB_REPOSITORY_ID')=='1499582518' and os.environ.get('GITHUB_REPOSITORY_OWNER_ID')=='369980187' and os.environ.get('GITHUB_REF')=='refs/heads/main' and os.environ.get('GITHUB_EVENT_NAME')=='workflow_dispatch' and os.environ.get('RELEASE_TAG')==TAG,'unapproved event, repository, branch or tag')
+              check(re.fullmatch('[0-9a-f]{40}',SOURCE_COMMIT) is not None and SOURCE_COMMIT!='0'*40,'source commit not independently reviewed')
+          def tool_env():
+              # Do not inherit repository secrets, token, action runtime inputs or arbitrary JVM settings.
+              e={n:os.environ[n] for n in ('PATH','HOME','LANG','LC_ALL','JAVA_HOME_21_X64') if n in os.environ}
+              java=e.pop('JAVA_HOME_21_X64',None)
+              check(java is not None,'GitHub runner JDK21 required')
+              e['JAVA_HOME']=java; e['PATH']=java+'/bin:'+e['PATH']
+              e['LANG']='C.UTF-8'; e['LC_ALL']='C.UTF-8'
+              return e
+          def run(*args, data=None, cwd=None, env=None, allow_failure=False, timeout=240):
+              # Subprocess errors are deliberately sanitized, including argv/stderr.
+              p=subprocess.run([str(a) for a in args],input=data,stdout=subprocess.PIPE,stderr=subprocess.PIPE,cwd=cwd,env=env or tool_env(),timeout=timeout)
+              if allow_failure:return p.returncode
+              check(p.returncode==0,'trusted tool failed: '+Path(str(args[0])).name)
+              return p.stdout
+          class TLSOnly(HTTPRedirectHandler):
+              def __init__(self, hosts):self.hosts=hosts
+              def redirect_request(self,req,fp,code,msg,headers,newurl):
+                  from urllib.parse import urlsplit
+                  u=urlsplit(newurl)
+                  check(u.scheme=='https' and u.netloc in self.hosts,'unexpected redirect')
+                  return super().redirect_request(req,fp,code,msg,headers,newurl)
+          def fetch(url,path,cap,digest,size=None,hosts=()):
+              req=Request(url,headers={'User-Agent':'ClipBridge-reviewed-builder','Accept-Encoding':'identity','Cache-Control':'no-cache'})
+              h=hashlib.sha256(); n=0
+              with build_opener(TLSOnly(hosts)).open(req,timeout=90) as r,path.open('xb') as f:
+                  check(r.status==200 and r.headers.get('Content-Encoding','identity')=='identity','unexpected HTTP response')
+                  while b:=r.read(min(1<<20,cap-n+1)):
+                      n+=len(b);check(n<=cap,'download exceeded cap');h.update(b);f.write(b)
+              check(n>0 and (size is None or n==size) and h.hexdigest()==digest,'fixed input bytes changed')
+          def transport_cert(path):
+              check(b'PRIVATE KEY' not in TRANSPORT_CERT and TRANSPORT_CERT.startswith(b'-----BEGIN CERTIFICATE-----'),'transport public certificate missing')
+              path.write_bytes(TRANSPORT_CERT)
+              run('openssl','x509','-in',path,'-checkend','0','-noout')
+              der=run('openssl','x509','-in',path,'-outform','DER')
+              check(sha(der)==TRANSPORT_CERT_SHA,'wrong transport public certificate')
+              # Check RSA recipient key type independently of production package/update keys.
+              pub=run('openssl','x509','-in',path,'-pubkey','-noout')
+              check(b'RSA Public-Key' in run('openssl','pkey','-pubin','-text','-noout',data=pub) or b'Modulus:' in run('openssl','pkey','-pubin','-text','-noout',data=pub),'not RSA recipient')
+              return run('openssl','pkey','-pubin','-outform','DER',data=pub)
+          def apk_metadata(apk,sdk):
+              check(regular(apk) and 0<apk.stat().st_size<=64<<20,'bad APK file')
+              run(sdk/'zipalign','-c','4',apk)
+              badging=run(sdk/'aapt','dump','badging',apk).splitlines()
+              pattern=rb"^package: name='app\.clipbridge\.v2' versionCode='16' versionName='1\.8\.8'(?: |$)"
+              check(badging and re.match(pattern,badging[0]),'incorrect Android package/build/version')
+              labels=[s for s in badging if s.startswith(b'application-label')]
+              check(b"application-label:'"+'剪桥'.encode()+b"'" in labels and all(re.fullmatch(rb"application-label(?:-[^:]+)?:'"+'剪桥'.encode()+b"'",l) for l in labels),'incorrect Android display name')
+              launchers=[l for l in badging if l.startswith(b'launchable-activity:')]
+              check(len(launchers)==1 and b"name='app.clipbridge.MainActivity'" in launchers[0] and re.search(rb" label='(?:|"+'剪桥'.encode()+b")'",launchers[0]),'wrong launcher')
+              with zipfile.ZipFile(apk) as z:
+                  names=z.namelist();check(len(names)==len(set(names)),'duplicate APK path')
+                  for name in ('assets/clipbridge-update-public.pem','assets/clipbridge-update-origin.txt','classes.dex'):
+                      check(z.getinfo(name).file_size<8<<20,'unexpected APK entry length')
+                  check(sha(run('openssl','pkey','-pubin','-outform','DER',data=z.read('assets/clipbridge-update-public.pem')))==SPKI,'wrong compiled update public key')
+                  check(z.read('assets/clipbridge-update-origin.txt')==(ORIGIN+'\n').encode(),'wrong compiled update origin')
+                  check('assets/direct-lab.html' not in names,'unexpected experimental asset')
+                  dex=z.read('classes.dex')
+                  check(all(s.encode() in dex for s in ('/v2/updates/','/v2/releases/','app.clipbridge.v2',APK_CERT)),'wrong compiled package/route/certificate pin')
+          def temp_root():return Path(os.environ['RUNNER_TEMP'])
+          def end(fn):
+              try:fn()
+              except Refuse as e:sys.exit(str(e))
+              except Exception:sys.exit('Fixed review step failed; no secret values or subprocess output are printed.')
+          def fixed_raw(root, name, size, digest):
+              check(re.fullmatch('[0-9a-f]{40}',SOURCE_COMMIT) is not None and SOURCE_COMMIT!='0'*40,'unreviewed source commit')
+              check(name==SOURCE_PATH or name in WINDOWS,'unexpected input name')
+              fetch('https://raw.githubusercontent.com/'+REPO+'/'+SOURCE_COMMIT+'/'+name,root/name,size,digest,size)
+          def win_id(root):
+              import struct
+              for name,(n,h) in WINDOWS.items():
+                  p=root/name
+                  check(regular(p) and p.stat().st_size==n and filehash(p)==h,'reviewed Windows candidate bytes changed')
+              exe=(root/'ClipBridge-Windows-x64.exe').read_bytes()
+              setup=(root/'ClipBridge-Windows-1.8.8-x64-Setup.exe').read_bytes()
+              for b in (exe,setup):
+                  check(b[:2]==b'MZ' and b[struct.unpack_from('<I',b,60)[0]:][:6]==bytes.fromhex('504500006486'),'invalid Windows PE/x64')
+              check(b'/v2/updates/' in exe and b'/v2/releases/' in exe and b'1.8.8' in exe and base64.b64encode(PUB) in exe and b'asInvoker' in setup,'incorrect Windows application or installer identity')
+              with zipfile.ZipFile(root/'ClipBridge-Windows-1.8.8-Channels-Portable-UNSIGNED.zip') as z:
+                  check(len(z.infolist())==18 and len(set(z.namelist()))==18,'unexpected portable contents')
+                  check(all(re.fullmatch(r'(?:ClipBridge.exe|LICENSE|THIRD_PARTY.txt|notices/[a-zA-Z0-9_-]+[.]txt)',n) for n in z.namelist()),'unexpected portable file')
+                  check(sha(z.read('ClipBridge.exe'))==WINDOWS['ClipBridge-Windows-x64.exe'][1],'portable EXE mismatch')
+          def fetch_windows(root):
+              for name,(size,digest) in WINDOWS.items():fixed_raw(root,name,size,digest)
+              win_id(root)
+          def extract_reviewed_source(src,dst):
+              # No arbitrary archive paths, links, duplicated entries or expansion beyond a small fixed bound.
+              total=0;seen=set()
+              with zipfile.ZipFile(src) as z:
+                  for info in z.infolist():
+                      name=Path(info.filename)
+                      check(not name.is_absolute() and '..' not in name.parts and '\\' not in info.filename and name.parts and name.parts[0]=='ClipBridge-1.8.8-Candidate','unexpected source pathname')
+                      check(name not in seen,'duplicate source path'); seen.add(name)
+                      mode=info.external_attr>>16
+                      check(stat.S_IFMT(mode) in (0,stat.S_IFREG,stat.S_IFDIR),'source ZIP link/special entry')
+                      total+=info.file_size;check(total<=32<<20,'source ZIP expansion exceeded cap')
+                      p=dst/name
+                      if info.is_dir():p.mkdir(parents=True,exist_ok=True)
+                      else:
+                          p.parent.mkdir(parents=True,exist_ok=True);p.write_bytes(z.read(info))
+              return dst/'ClipBridge-1.8.8-Candidate'
+          def encrypt(apk,cert,out):
+              # CMS authenticated envelope; distinct RSA-OAEP recipient plus AES-256-GCM.
+              run('openssl','cms','-encrypt','-binary','-aes-256-gcm','-in',apk,'-outform','DER','-out',out,'-recip',cert,
+                  '-keyopt','rsa_padding_mode:oaep','-keyopt','rsa_oaep_md:sha256','-keyopt','rsa_mgf1_md:sha256')
+          def build():
+              env_guard()
+              check(not any(n in os.environ for n in SECRETS),'secret exposed to build job')
+              out=temp_root()/'clipbridge-encrypted-input';out.mkdir(mode=0o700,exist_ok=False)
+              with tempfile.TemporaryDirectory(dir=temp_root(),prefix='cb-build-') as td:
+                  tmp=Path(td);cert=tmp/'transport.pem';transport_cert(cert)
+                  # Read exact reviewed Windows final artifacts only; do not claim Authenticode or Setup rebuild.
+                  fetch_windows(tmp)
+                  src=tmp/SOURCE_PATH
+                  fixed_raw(tmp,SOURCE_PATH,SOURCE_SIZE,SOURCE_SHA)
+                  tree=extract_reviewed_source(src,tmp/'src'); ad=tree/'and'/'android';apk=tmp/'unsigned.apk'
+                  # This exact source script already verifies SHA-256 of all downloaded SDK/JDT/ZXing inputs.
+                  e=tool_env();e.update(CLIPBRIDGE_UNSIGNED_ONLY='1',CLIPBRIDGE_ANDROID_OUTPUT=str(apk))
+                  run('bash',ad/'build.sh',cwd=ad,env=e,timeout=900)
+                  sdk=ad/'.build/android-15'
+                  apk_metadata(apk,sdk)
+                  check(run(sdk/'apksigner','verify',apk,allow_failure=True)!=0,'expected an unsigned APK')
+                  encrypted=out/'unsigned.apk.cms';encrypt(apk,cert,encrypted)
+                  check(regular(encrypted) and 0<encrypted.stat().st_size<=(64<<20)+65536,'wrong encrypted artifact')
+                  values={'source_sha':SOURCE_SHA,'apk_sha':filehash(apk),'apk_size':str(apk.stat().st_size),'encrypted_sha':filehash(encrypted),'build_attempt':os.environ['GITHUB_RUN_ATTEMPT']}
+                  with Path(os.environ['GITHUB_OUTPUT']).open('a',encoding='ascii') as f:
+                      for k,v in values.items():f.write(k+'='+v+'\n')
+              print('Reviewed immutable source rebuilt and metadata checked. Only authenticated encrypted APK transfer is retained.')
+          if __name__=='__main__':end(build)
+      - name: Upload authenticated encrypted intermediate only
+        id: encrypted
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
+        with:
+          name: clipbridge-188-beta-encrypted-${{ github.run_id }}-${{ github.run_attempt }}
+          path: ${{ runner.temp }}/clipbridge-encrypted-input/unsigned.apk.cms
+          if-no-files-found: error
+          retention-days: 1
+          compression-level: 0
+  sign:
+    if: github.repository == '2495108914y-beep/ClipBridge' && github.repository_id == '1499582518' && github.repository_owner_id == '369980187' && github.ref == 'refs/heads/main' && github.event_name == 'workflow_dispatch'
+    needs: build
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    environment: production-signing
+    steps:
+      - name: Fetch hash-pinned trusted signing tools and previous public manifests
+        shell: python
+        run: |
+          import base64, hashlib, os, re, stat, subprocess, sys, tempfile, time, zipfile
+          from pathlib import Path
+          from urllib.request import Request, HTTPRedirectHandler, build_opener
+          
+          REPO='2495108914y-beep/ClipBridge'
+          TAG='v1.8.8-beta.1'
+          VER='1.8.8'
+          BUILD=16
+          SOURCE_COMMIT='c7c68831a1b737adcd638862182bb56723eba31e'
+          SOURCE_PATH='ClipBridge-1.8.8-Combined-Final-Source.zip'
+          SOURCE_SHA='a87195d22f5cdc110c1c076b78a712b8e25a60d16c92046ce733cd0947094e30'
+          SDK_SHA='bd3a4966912eb8b30ed0d00b0cda6b6543b949d5ffe00bea54c04c81e1561d88'
+          SDK_URL='https://dl.google.com/android/repository/build-tools_r35_linux.zip'
+          SPKI='7042433b522ee096810355f75c328e1f0801ba9747d7ebc52c595b47586ebf81'
+          APK_CERT='455a558d8d940de3d0e17e4a8bd388dc1189bd71e5884f3cd2dc45a82129903c'
+          ORIGIN='https://2495108914y-beep.github.io/ClipBridge'
+          PUB=b'''-----BEGIN PUBLIC KEY-----
+          MFkwEwYHKoZIzj0CAQYIKoZIzj0DAQcDQgAE72SljDEJaVt1iFIIuUHpxKE7IXk5
+          z9KYZRWhL9aFhflWKO6lgwX7Qg1V6YbfJEcAIbXpErJtZk1U7FMiwfGbzA==
+          -----END PUBLIC KEY-----
+          '''
+          TRANSPORT_CERT=b'''-----BEGIN CERTIFICATE-----
+          MIIEDjCCAnagAwIBAgIULQjhFuxNaGbLz9bNnO3FH/+hVVMwDQYJKoZIhvcNAQEL
+          BQAwMDEuMCwGA1UEAwwlQ2xpcEJyaWRnZSBDSSBpbnB1dCB0cmFuc3BvcnQgb25s
+          eSB2MTAeFw0yNjEyMjkxMjMwMzZaFw0yNzAyMjcxMjM1MzZaMDAxLjAsBgNVBAMM
+          JUNsaXBCcmlkZ2UgQ0kgaW5wdXQgdHJhbnNwb3J0IG9ubHkgdjEwggGiMA0GCSqG
+          SIb3DQEBAQUAA4IBjwAwggGKAoIBgQDQZLfF5QyyiGYQlM+XI5v3N5KoZ3TmP2q+
+          Q2fOP7vxeycA3NImnCuHrLKqOPj+pztT2UOYpyV3d4+vztoofueV8PPuh6Q/f9y3
+          FtqGgupIBtMVp32FPnabIUTmQ1ZcmMoUrJD/N6cM+X3MBupkSUMlTA6j5gY3ojAJ
+          le2KoxWZ1dVuh45mxnjk5uubJN92rMsmp2LcipLpjbqZbEuTdAx4JGyDR1C78AII
+          1Fcb8iW4Q3m+9j8BSSut3wlwNcQ/exigjrWmu28Qd/8cYE+3BX176h45AkEz4RQ1
+          fv8/il2xkk6f5Fh+zkvpsffJbAEirFuiTZTvRavxmTATqIGubAx+yNfm/fPoXgY5
+          +I3zTUHi3ey2Kgb4juB3c4X/n0qtVFXvR1Ib7YgfjdXGCyutJVKo+jETaUwtgC4P
+          NHKmxVb59ip1MR2y8wB2Jx/apQ0hs225QG8Xr597rmZfcMagDVALn/xVFAuyODU8
+          j1X+9FgfbOmuBF11iL4nvc0L0+gH6BcCAwEAAaMgMB4wDAYDVR0TAQH/BAIwADAO
+          BgNVHQ8BAf8EBAMCBSAwDQYJKoZIhvcNAQELBQADggGBABJc6vq4EYgpDJZfL8je
+          MMeLO5hqQ+ZGshp3Jgm5daIy1yZt9RP+iRQL6MhfffrrRXXlqyb0pxO10XVaPLa6
+          YtnSCVnGwfphZWkUekyk9tPE9kejdzaPDUtr0ZAv96D4NvjfRY2eTelZc9uLQQbm
+          A5kZcTPI60eNN/t5rApdQskWjkoIByJMbBljAYQ0zd5wOe1euWEbO78Rk6gXxUlj
+          z0yakcr7piJS04ghq2BRrxrBvop02pber8bh2fmArD7c6xe6P0m7KgLBuYy2xeSZ
+          nP69PU9ck5e+4gTh4T6ycIaN6PYt9zPBR+TaOScUJrt52vvnt3JyNuDkUWT7wUAg
+          syr0ow9NezWrKhcr+wm17z9HQ+t4GxGhlwmHA2eC8lp168g3MGingJvgg8Aco0za
+          pcTTSxztNfBZxbdbZrjI27MeDQRVRjin/gwwfm9/XCYTuA5BVHpKYRLTbihRiRKD
+          j6kk2wqhtKJCiClfIqAP2ZwNKyPXmxg3K24AG+HiLwvoIw==
+          -----END CERTIFICATE-----
+          '''
+          TRANSPORT_CERT_SHA='cc99f19cf472c6c80f5c0bf4aaaae886de6dff79b104b13b4ca52b58ee03bb91'
+          PREVIOUS={
+              'android':('669a5c098426dba4ed44fd866fd852f708c1720c13a26e0b3e5d4412a6141c05',298,15,'1.8.7'),
+              'windows-x64':('6ca263d9ff0920e07933617de83355436cc341ed5c7a822e6bf846c41b80ee5d',304,10806,'1.8.6'),
+          }
+          WINDOWS={
+              'ClipBridge-Windows-x64.exe':(8412160,'02d30a1b064d004c2f4348d39ca6c825ac9070d2f3a3378bfa39bdf6b01820cb'),
+              'ClipBridge-Windows-1.8.8-x64-Setup.exe':(4025294,'c6977737f811dce4e34a46272c0f9ff4c8e9dcd7785c9e90983918a2f77475cd'),
+              'ClipBridge-Windows-1.8.8-Channels-Portable-UNSIGNED.zip':(3470310,'07dbf0fa4ce8f6496c689255156f99f0519ec39ffbb5e69b6d7f2bba0e7dc306'),
+          }
+          SOURCE_SIZE=3032106
+          SECRETS=('CB_ANDROID_KEYSTORE_B64','CB_ANDROID_KEYSTORE_PASSWORD','CB_ANDROID_KEY_ALIAS',
+                   'CB_ANDROID_KEY_PASSWORD','CB_UPDATE_ECDSA_PKCS8_B64','CB_SIGNING_INPUT_TRANSPORT_PKCS8_B64')
+          class Refuse(ValueError): pass
+          def check(ok,name):
+              if not ok: raise Refuse(name)
+          def sha(data):return hashlib.sha256(data).hexdigest()
+          def filehash(p):
+              with p.open('rb') as f: return hashlib.file_digest(f,'sha256').hexdigest()
+          def regular(p):
+              return p.is_file() and not p.is_symlink()
+          def env_guard():
+              check(os.environ.get('GITHUB_REPOSITORY')==REPO and os.environ.get('GITHUB_REPOSITORY_ID')=='1499582518' and os.environ.get('GITHUB_REPOSITORY_OWNER_ID')=='369980187' and os.environ.get('GITHUB_REF')=='refs/heads/main' and os.environ.get('GITHUB_EVENT_NAME')=='workflow_dispatch' and os.environ.get('RELEASE_TAG')==TAG,'unapproved event, repository, branch or tag')
+              check(re.fullmatch('[0-9a-f]{40}',SOURCE_COMMIT) is not None and SOURCE_COMMIT!='0'*40,'source commit not independently reviewed')
+          def tool_env():
+              # Do not inherit repository secrets, token, action runtime inputs or arbitrary JVM settings.
+              e={n:os.environ[n] for n in ('PATH','HOME','LANG','LC_ALL','JAVA_HOME_21_X64') if n in os.environ}
+              java=e.pop('JAVA_HOME_21_X64',None)
+              check(java is not None,'GitHub runner JDK21 required')
+              e['JAVA_HOME']=java; e['PATH']=java+'/bin:'+e['PATH']
+              e['LANG']='C.UTF-8'; e['LC_ALL']='C.UTF-8'
+              return e
+          def run(*args, data=None, cwd=None, env=None, allow_failure=False, timeout=240):
+              # Subprocess errors are deliberately sanitized, including argv/stderr.
+              p=subprocess.run([str(a) for a in args],input=data,stdout=subprocess.PIPE,stderr=subprocess.PIPE,cwd=cwd,env=env or tool_env(),timeout=timeout)
+              if allow_failure:return p.returncode
+              check(p.returncode==0,'trusted tool failed: '+Path(str(args[0])).name)
+              return p.stdout
+          class TLSOnly(HTTPRedirectHandler):
+              def __init__(self, hosts):self.hosts=hosts
+              def redirect_request(self,req,fp,code,msg,headers,newurl):
+                  from urllib.parse import urlsplit
+                  u=urlsplit(newurl)
+                  check(u.scheme=='https' and u.netloc in self.hosts,'unexpected redirect')
+                  return super().redirect_request(req,fp,code,msg,headers,newurl)
+          def fetch(url,path,cap,digest,size=None,hosts=()):
+              req=Request(url,headers={'User-Agent':'ClipBridge-reviewed-builder','Accept-Encoding':'identity','Cache-Control':'no-cache'})
+              h=hashlib.sha256(); n=0
+              with build_opener(TLSOnly(hosts)).open(req,timeout=90) as r,path.open('xb') as f:
+                  check(r.status==200 and r.headers.get('Content-Encoding','identity')=='identity','unexpected HTTP response')
+                  while b:=r.read(min(1<<20,cap-n+1)):
+                      n+=len(b);check(n<=cap,'download exceeded cap');h.update(b);f.write(b)
+              check(n>0 and (size is None or n==size) and h.hexdigest()==digest,'fixed input bytes changed')
+          def transport_cert(path):
+              check(b'PRIVATE KEY' not in TRANSPORT_CERT and TRANSPORT_CERT.startswith(b'-----BEGIN CERTIFICATE-----'),'transport public certificate missing')
+              path.write_bytes(TRANSPORT_CERT)
+              run('openssl','x509','-in',path,'-checkend','0','-noout')
+              der=run('openssl','x509','-in',path,'-outform','DER')
+              check(sha(der)==TRANSPORT_CERT_SHA,'wrong transport public certificate')
+              # Check RSA recipient key type independently of production package/update keys.
+              pub=run('openssl','x509','-in',path,'-pubkey','-noout')
+              check(b'RSA Public-Key' in run('openssl','pkey','-pubin','-text','-noout',data=pub) or b'Modulus:' in run('openssl','pkey','-pubin','-text','-noout',data=pub),'not RSA recipient')
+              return run('openssl','pkey','-pubin','-outform','DER',data=pub)
+          def apk_metadata(apk,sdk):
+              check(regular(apk) and 0<apk.stat().st_size<=64<<20,'bad APK file')
+              run(sdk/'zipalign','-c','4',apk)
+              badging=run(sdk/'aapt','dump','badging',apk).splitlines()
+              pattern=rb"^package: name='app\.clipbridge\.v2' versionCode='16' versionName='1\.8\.8'(?: |$)"
+              check(badging and re.match(pattern,badging[0]),'incorrect Android package/build/version')
+              labels=[s for s in badging if s.startswith(b'application-label')]
+              check(b"application-label:'"+'剪桥'.encode()+b"'" in labels and all(re.fullmatch(rb"application-label(?:-[^:]+)?:'"+'剪桥'.encode()+b"'",l) for l in labels),'incorrect Android display name')
+              launchers=[l for l in badging if l.startswith(b'launchable-activity:')]
+              check(len(launchers)==1 and b"name='app.clipbridge.MainActivity'" in launchers[0] and re.search(rb" label='(?:|"+'剪桥'.encode()+b")'",launchers[0]),'wrong launcher')
+              with zipfile.ZipFile(apk) as z:
+                  names=z.namelist();check(len(names)==len(set(names)),'duplicate APK path')
+                  for name in ('assets/clipbridge-update-public.pem','assets/clipbridge-update-origin.txt','classes.dex'):
+                      check(z.getinfo(name).file_size<8<<20,'unexpected APK entry length')
+                  check(sha(run('openssl','pkey','-pubin','-outform','DER',data=z.read('assets/clipbridge-update-public.pem')))==SPKI,'wrong compiled update public key')
+                  check(z.read('assets/clipbridge-update-origin.txt')==(ORIGIN+'\n').encode(),'wrong compiled update origin')
+                  check('assets/direct-lab.html' not in names,'unexpected experimental asset')
+                  dex=z.read('classes.dex')
+                  check(all(s.encode() in dex for s in ('/v2/updates/','/v2/releases/','app.clipbridge.v2',APK_CERT)),'wrong compiled package/route/certificate pin')
+          def temp_root():return Path(os.environ['RUNNER_TEMP'])
+          def end(fn):
+              try:fn()
+              except Refuse as e:sys.exit(str(e))
+              except Exception:sys.exit('Fixed review step failed; no secret values or subprocess output are printed.')
+          def fixed_raw(root, name, size, digest):
+              check(re.fullmatch('[0-9a-f]{40}',SOURCE_COMMIT) is not None and SOURCE_COMMIT!='0'*40,'unreviewed source commit')
+              check(name==SOURCE_PATH or name in WINDOWS,'unexpected input name')
+              fetch('https://raw.githubusercontent.com/'+REPO+'/'+SOURCE_COMMIT+'/'+name,root/name,size,digest,size)
+          def win_id(root):
+              import struct
+              for name,(n,h) in WINDOWS.items():
+                  p=root/name
+                  check(regular(p) and p.stat().st_size==n and filehash(p)==h,'reviewed Windows candidate bytes changed')
+              exe=(root/'ClipBridge-Windows-x64.exe').read_bytes()
+              setup=(root/'ClipBridge-Windows-1.8.8-x64-Setup.exe').read_bytes()
+              for b in (exe,setup):
+                  check(b[:2]==b'MZ' and b[struct.unpack_from('<I',b,60)[0]:][:6]==bytes.fromhex('504500006486'),'invalid Windows PE/x64')
+              check(b'/v2/updates/' in exe and b'/v2/releases/' in exe and b'1.8.8' in exe and base64.b64encode(PUB) in exe and b'asInvoker' in setup,'incorrect Windows application or installer identity')
+              with zipfile.ZipFile(root/'ClipBridge-Windows-1.8.8-Channels-Portable-UNSIGNED.zip') as z:
+                  check(len(z.infolist())==18 and len(set(z.namelist()))==18,'unexpected portable contents')
+                  check(all(re.fullmatch(r'(?:ClipBridge.exe|LICENSE|THIRD_PARTY.txt|notices/[a-zA-Z0-9_-]+[.]txt)',n) for n in z.namelist()),'unexpected portable file')
+                  check(sha(z.read('ClipBridge.exe'))==WINDOWS['ClipBridge-Windows-x64.exe'][1],'portable EXE mismatch')
+          def fetch_windows(root):
+              for name,(size,digest) in WINDOWS.items():fixed_raw(root,name,size,digest)
+              win_id(root)
+          def prepare_tools():
+              env_guard();check(not any(n in os.environ for n in SECRETS),'secret exposed before signer')
+              root=temp_root()/'clipbridge-sign-tools';root.mkdir(mode=0o700,exist_ok=False)
+              archive=root/'build-tools.zip'
+              # Google-hosted SDK archive is pinned to the original verified build input SHA; no repository code executes.
+              fetch(SDK_URL,archive,96<<20,SDK_SHA,hosts=('dl.google.com','redirector.gvt1.com'))
+              run('unzip','-q',archive,'-d',root);archive.unlink()
+              for name in ('aapt','apksigner','zipalign'):
+                  check(regular(root/'android-15'/name),'missing reviewed SDK executable')
+              fetch_windows(root)
+              fixed_raw(root,SOURCE_PATH,SOURCE_SIZE,SOURCE_SHA)
+              for target,(digest,n,build,version) in PREVIOUS.items():
+                  fetch(ORIGIN+'/v2/updates/beta/'+target+'.cbu',root/(target+'.old.cbu'),2048,digest,n)
+              print('Signing tools and all reviewed Windows bytes hash-verified; pinned previous beta manifests unchanged. No signing secret was used.')
+          if __name__=='__main__':end(prepare_tools)
+      - name: Download only the encrypted artifact from this same run
+        uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4.3.0
+        with:
+          artifact-ids: ${{ needs.build.outputs.artifact_id }}
+          path: ${{ runner.temp }}/clipbridge-sign-input
+          merge-multiple: true
+      - name: Decrypt reviewed bytes and apply existing permanent signatures
+        shell: python
+        env:
+          SOURCE_SHA: ${{ needs.build.outputs.source_sha }}
+          APK_SHA: ${{ needs.build.outputs.apk_sha }}
+          APK_SIZE: ${{ needs.build.outputs.apk_size }}
+          ENCRYPTED_SHA: ${{ needs.build.outputs.encrypted_sha }}
+          BUILD_ATTEMPT: ${{ needs.build.outputs.build_attempt }}
+          CB_ANDROID_KEYSTORE_B64: ${{ secrets.CB_ANDROID_KEYSTORE_B64 }}
+          CB_ANDROID_KEYSTORE_PASSWORD: ${{ secrets.CB_ANDROID_KEYSTORE_PASSWORD }}
+          CB_ANDROID_KEY_ALIAS: ${{ secrets.CB_ANDROID_KEY_ALIAS }}
+          CB_ANDROID_KEY_PASSWORD: ${{ secrets.CB_ANDROID_KEY_PASSWORD }}
+          CB_UPDATE_ECDSA_PKCS8_B64: ${{ secrets.CB_UPDATE_ECDSA_PKCS8_B64 }}
+          CB_SIGNING_INPUT_TRANSPORT_PKCS8_B64: ${{ secrets.CB_SIGNING_INPUT_TRANSPORT_PKCS8_B64 }}
+        run: |
+          import base64, hashlib, os, re, stat, subprocess, sys, tempfile, time, zipfile
+          from pathlib import Path
+          from urllib.request import Request, HTTPRedirectHandler, build_opener
+          
+          REPO='2495108914y-beep/ClipBridge'
+          TAG='v1.8.8-beta.1'
+          VER='1.8.8'
+          BUILD=16
+          SOURCE_COMMIT='c7c68831a1b737adcd638862182bb56723eba31e'
+          SOURCE_PATH='ClipBridge-1.8.8-Combined-Final-Source.zip'
+          SOURCE_SHA='a87195d22f5cdc110c1c076b78a712b8e25a60d16c92046ce733cd0947094e30'
+          SDK_SHA='bd3a4966912eb8b30ed0d00b0cda6b6543b949d5ffe00bea54c04c81e1561d88'
+          SDK_URL='https://dl.google.com/android/repository/build-tools_r35_linux.zip'
+          SPKI='7042433b522ee096810355f75c328e1f0801ba9747d7ebc52c595b47586ebf81'
+          APK_CERT='455a558d8d940de3d0e17e4a8bd388dc1189bd71e5884f3cd2dc45a82129903c'
+          ORIGIN='https://2495108914y-beep.github.io/ClipBridge'
+          PUB=b'''-----BEGIN PUBLIC KEY-----
+          MFkwEwYHKoZIzj0CAQYIKoZIzj0DAQcDQgAE72SljDEJaVt1iFIIuUHpxKE7IXk5
+          z9KYZRWhL9aFhflWKO6lgwX7Qg1V6YbfJEcAIbXpErJtZk1U7FMiwfGbzA==
+          -----END PUBLIC KEY-----
+          '''
+          TRANSPORT_CERT=b'''-----BEGIN CERTIFICATE-----
+          MIIEDjCCAnagAwIBAgIULQjhFuxNaGbLz9bNnO3FH/+hVVMwDQYJKoZIhvcNAQEL
+          BQAwMDEuMCwGA1UEAwwlQ2xpcEJyaWRnZSBDSSBpbnB1dCB0cmFuc3BvcnQgb25s
+          eSB2MTAeFw0yNjEyMjkxMjMwMzZaFw0yNzAyMjcxMjM1MzZaMDAxLjAsBgNVBAMM
+          JUNsaXBCcmlkZ2UgQ0kgaW5wdXQgdHJhbnNwb3J0IG9ubHkgdjEwggGiMA0GCSqG
+          SIb3DQEBAQUAA4IBjwAwggGKAoIBgQDQZLfF5QyyiGYQlM+XI5v3N5KoZ3TmP2q+
+          Q2fOP7vxeycA3NImnCuHrLKqOPj+pztT2UOYpyV3d4+vztoofueV8PPuh6Q/f9y3
+          FtqGgupIBtMVp32FPnabIUTmQ1ZcmMoUrJD/N6cM+X3MBupkSUMlTA6j5gY3ojAJ
+          le2KoxWZ1dVuh45mxnjk5uubJN92rMsmp2LcipLpjbqZbEuTdAx4JGyDR1C78AII
+          1Fcb8iW4Q3m+9j8BSSut3wlwNcQ/exigjrWmu28Qd/8cYE+3BX176h45AkEz4RQ1
+          fv8/il2xkk6f5Fh+zkvpsffJbAEirFuiTZTvRavxmTATqIGubAx+yNfm/fPoXgY5
+          +I3zTUHi3ey2Kgb4juB3c4X/n0qtVFXvR1Ib7YgfjdXGCyutJVKo+jETaUwtgC4P
+          NHKmxVb59ip1MR2y8wB2Jx/apQ0hs225QG8Xr597rmZfcMagDVALn/xVFAuyODU8
+          j1X+9FgfbOmuBF11iL4nvc0L0+gH6BcCAwEAAaMgMB4wDAYDVR0TAQH/BAIwADAO
+          BgNVHQ8BAf8EBAMCBSAwDQYJKoZIhvcNAQELBQADggGBABJc6vq4EYgpDJZfL8je
+          MMeLO5hqQ+ZGshp3Jgm5daIy1yZt9RP+iRQL6MhfffrrRXXlqyb0pxO10XVaPLa6
+          YtnSCVnGwfphZWkUekyk9tPE9kejdzaPDUtr0ZAv96D4NvjfRY2eTelZc9uLQQbm
+          A5kZcTPI60eNN/t5rApdQskWjkoIByJMbBljAYQ0zd5wOe1euWEbO78Rk6gXxUlj
+          z0yakcr7piJS04ghq2BRrxrBvop02pber8bh2fmArD7c6xe6P0m7KgLBuYy2xeSZ
+          nP69PU9ck5e+4gTh4T6ycIaN6PYt9zPBR+TaOScUJrt52vvnt3JyNuDkUWT7wUAg
+          syr0ow9NezWrKhcr+wm17z9HQ+t4GxGhlwmHA2eC8lp168g3MGingJvgg8Aco0za
+          pcTTSxztNfBZxbdbZrjI27MeDQRVRjin/gwwfm9/XCYTuA5BVHpKYRLTbihRiRKD
+          j6kk2wqhtKJCiClfIqAP2ZwNKyPXmxg3K24AG+HiLwvoIw==
+          -----END CERTIFICATE-----
+          '''
+          TRANSPORT_CERT_SHA='cc99f19cf472c6c80f5c0bf4aaaae886de6dff79b104b13b4ca52b58ee03bb91'
+          PREVIOUS={
+              'android':('669a5c098426dba4ed44fd866fd852f708c1720c13a26e0b3e5d4412a6141c05',298,15,'1.8.7'),
+              'windows-x64':('6ca263d9ff0920e07933617de83355436cc341ed5c7a822e6bf846c41b80ee5d',304,10806,'1.8.6'),
+          }
+          WINDOWS={
+              'ClipBridge-Windows-x64.exe':(8412160,'02d30a1b064d004c2f4348d39ca6c825ac9070d2f3a3378bfa39bdf6b01820cb'),
+              'ClipBridge-Windows-1.8.8-x64-Setup.exe':(4025294,'c6977737f811dce4e34a46272c0f9ff4c8e9dcd7785c9e90983918a2f77475cd'),
+              'ClipBridge-Windows-1.8.8-Channels-Portable-UNSIGNED.zip':(3470310,'07dbf0fa4ce8f6496c689255156f99f0519ec39ffbb5e69b6d7f2bba0e7dc306'),
+          }
+          SOURCE_SIZE=3032106
+          SECRETS=('CB_ANDROID_KEYSTORE_B64','CB_ANDROID_KEYSTORE_PASSWORD','CB_ANDROID_KEY_ALIAS',
+                   'CB_ANDROID_KEY_PASSWORD','CB_UPDATE_ECDSA_PKCS8_B64','CB_SIGNING_INPUT_TRANSPORT_PKCS8_B64')
+          class Refuse(ValueError): pass
+          def check(ok,name):
+              if not ok: raise Refuse(name)
+          def sha(data):return hashlib.sha256(data).hexdigest()
+          def filehash(p):
+              with p.open('rb') as f: return hashlib.file_digest(f,'sha256').hexdigest()
+          def regular(p):
+              return p.is_file() and not p.is_symlink()
+          def env_guard():
+              check(os.environ.get('GITHUB_REPOSITORY')==REPO and os.environ.get('GITHUB_REPOSITORY_ID')=='1499582518' and os.environ.get('GITHUB_REPOSITORY_OWNER_ID')=='369980187' and os.environ.get('GITHUB_REF')=='refs/heads/main' and os.environ.get('GITHUB_EVENT_NAME')=='workflow_dispatch' and os.environ.get('RELEASE_TAG')==TAG,'unapproved event, repository, branch or tag')
+              check(re.fullmatch('[0-9a-f]{40}',SOURCE_COMMIT) is not None and SOURCE_COMMIT!='0'*40,'source commit not independently reviewed')
+          def tool_env():
+              # Do not inherit repository secrets, token, action runtime inputs or arbitrary JVM settings.
+              e={n:os.environ[n] for n in ('PATH','HOME','LANG','LC_ALL','JAVA_HOME_21_X64') if n in os.environ}
+              java=e.pop('JAVA_HOME_21_X64',None)
+              check(java is not None,'GitHub runner JDK21 required')
+              e['JAVA_HOME']=java; e['PATH']=java+'/bin:'+e['PATH']
+              e['LANG']='C.UTF-8'; e['LC_ALL']='C.UTF-8'
+              return e
+          def run(*args, data=None, cwd=None, env=None, allow_failure=False, timeout=240):
+              # Subprocess errors are deliberately sanitized, including argv/stderr.
+              p=subprocess.run([str(a) for a in args],input=data,stdout=subprocess.PIPE,stderr=subprocess.PIPE,cwd=cwd,env=env or tool_env(),timeout=timeout)
+              if allow_failure:return p.returncode
+              check(p.returncode==0,'trusted tool failed: '+Path(str(args[0])).name)
+              return p.stdout
+          class TLSOnly(HTTPRedirectHandler):
+              def __init__(self, hosts):self.hosts=hosts
+              def redirect_request(self,req,fp,code,msg,headers,newurl):
+                  from urllib.parse import urlsplit
+                  u=urlsplit(newurl)
+                  check(u.scheme=='https' and u.netloc in self.hosts,'unexpected redirect')
+                  return super().redirect_request(req,fp,code,msg,headers,newurl)
+          def fetch(url,path,cap,digest,size=None,hosts=()):
+              req=Request(url,headers={'User-Agent':'ClipBridge-reviewed-builder','Accept-Encoding':'identity','Cache-Control':'no-cache'})
+              h=hashlib.sha256(); n=0
+              with build_opener(TLSOnly(hosts)).open(req,timeout=90) as r,path.open('xb') as f:
+                  check(r.status==200 and r.headers.get('Content-Encoding','identity')=='identity','unexpected HTTP response')
+                  while b:=r.read(min(1<<20,cap-n+1)):
+                      n+=len(b);check(n<=cap,'download exceeded cap');h.update(b);f.write(b)
+              check(n>0 and (size is None or n==size) and h.hexdigest()==digest,'fixed input bytes changed')
+          def transport_cert(path):
+              check(b'PRIVATE KEY' not in TRANSPORT_CERT and TRANSPORT_CERT.startswith(b'-----BEGIN CERTIFICATE-----'),'transport public certificate missing')
+              path.write_bytes(TRANSPORT_CERT)
+              run('openssl','x509','-in',path,'-checkend','0','-noout')
+              der=run('openssl','x509','-in',path,'-outform','DER')
+              check(sha(der)==TRANSPORT_CERT_SHA,'wrong transport public certificate')
+              # Check RSA recipient key type independently of production package/update keys.
+              pub=run('openssl','x509','-in',path,'-pubkey','-noout')
+              check(b'RSA Public-Key' in run('openssl','pkey','-pubin','-text','-noout',data=pub) or b'Modulus:' in run('openssl','pkey','-pubin','-text','-noout',data=pub),'not RSA recipient')
+              return run('openssl','pkey','-pubin','-outform','DER',data=pub)
+          def apk_metadata(apk,sdk):
+              check(regular(apk) and 0<apk.stat().st_size<=64<<20,'bad APK file')
+              run(sdk/'zipalign','-c','4',apk)
+              badging=run(sdk/'aapt','dump','badging',apk).splitlines()
+              pattern=rb"^package: name='app\.clipbridge\.v2' versionCode='16' versionName='1\.8\.8'(?: |$)"
+              check(badging and re.match(pattern,badging[0]),'incorrect Android package/build/version')
+              labels=[s for s in badging if s.startswith(b'application-label')]
+              check(b"application-label:'"+'剪桥'.encode()+b"'" in labels and all(re.fullmatch(rb"application-label(?:-[^:]+)?:'"+'剪桥'.encode()+b"'",l) for l in labels),'incorrect Android display name')
+              launchers=[l for l in badging if l.startswith(b'launchable-activity:')]
+              check(len(launchers)==1 and b"name='app.clipbridge.MainActivity'" in launchers[0] and re.search(rb" label='(?:|"+'剪桥'.encode()+b")'",launchers[0]),'wrong launcher')
+              with zipfile.ZipFile(apk) as z:
+                  names=z.namelist();check(len(names)==len(set(names)),'duplicate APK path')
+                  for name in ('assets/clipbridge-update-public.pem','assets/clipbridge-update-origin.txt','classes.dex'):
+                      check(z.getinfo(name).file_size<8<<20,'unexpected APK entry length')
+                  check(sha(run('openssl','pkey','-pubin','-outform','DER',data=z.read('assets/clipbridge-update-public.pem')))==SPKI,'wrong compiled update public key')
+                  check(z.read('assets/clipbridge-update-origin.txt')==(ORIGIN+'\n').encode(),'wrong compiled update origin')
+                  check('assets/direct-lab.html' not in names,'unexpected experimental asset')
+                  dex=z.read('classes.dex')
+                  check(all(s.encode() in dex for s in ('/v2/updates/','/v2/releases/','app.clipbridge.v2',APK_CERT)),'wrong compiled package/route/certificate pin')
+          def temp_root():return Path(os.environ['RUNNER_TEMP'])
+          def end(fn):
+              try:fn()
+              except Refuse as e:sys.exit(str(e))
+              except Exception:sys.exit('Fixed review step failed; no secret values or subprocess output are printed.')
+          def fixed_raw(root, name, size, digest):
+              check(re.fullmatch('[0-9a-f]{40}',SOURCE_COMMIT) is not None and SOURCE_COMMIT!='0'*40,'unreviewed source commit')
+              check(name==SOURCE_PATH or name in WINDOWS,'unexpected input name')
+              fetch('https://raw.githubusercontent.com/'+REPO+'/'+SOURCE_COMMIT+'/'+name,root/name,size,digest,size)
+          def win_id(root):
+              import struct
+              for name,(n,h) in WINDOWS.items():
+                  p=root/name
+                  check(regular(p) and p.stat().st_size==n and filehash(p)==h,'reviewed Windows candidate bytes changed')
+              exe=(root/'ClipBridge-Windows-x64.exe').read_bytes()
+              setup=(root/'ClipBridge-Windows-1.8.8-x64-Setup.exe').read_bytes()
+              for b in (exe,setup):
+                  check(b[:2]==b'MZ' and b[struct.unpack_from('<I',b,60)[0]:][:6]==bytes.fromhex('504500006486'),'invalid Windows PE/x64')
+              check(b'/v2/updates/' in exe and b'/v2/releases/' in exe and b'1.8.8' in exe and base64.b64encode(PUB) in exe and b'asInvoker' in setup,'incorrect Windows application or installer identity')
+              with zipfile.ZipFile(root/'ClipBridge-Windows-1.8.8-Channels-Portable-UNSIGNED.zip') as z:
+                  check(len(z.infolist())==18 and len(set(z.namelist()))==18,'unexpected portable contents')
+                  check(all(re.fullmatch(r'(?:ClipBridge.exe|LICENSE|THIRD_PARTY.txt|notices/[a-zA-Z0-9_-]+[.]txt)',n) for n in z.namelist()),'unexpected portable file')
+                  check(sha(z.read('ClipBridge.exe'))==WINDOWS['ClipBridge-Windows-x64.exe'][1],'portable EXE mismatch')
+          def fetch_windows(root):
+              for name,(size,digest) in WINDOWS.items():fixed_raw(root,name,size,digest)
+              win_id(root)
+          def secret_bytes(value,cap):
+              check(bool(value) and len(value)<=65536,'missing or oversized signing input')
+              try:data=base64.b64decode(value,validate=True)
+              except Exception:raise Refuse('bad signing input encoding')
+              check(0<len(data)<=cap,'invalid decoded signing input size')
+              return data
+          def password(value):
+              check(0<len(value)<=1024 and not any(ch in value for ch in ('\r','\n','\0')),'invalid signing password format')
+              return (value+'\n').encode()
+          def secret_file(p,data):
+              fd=os.open(p,os.O_WRONLY|os.O_CREAT|os.O_EXCL,0o600)
+              with os.fdopen(fd,'wb') as f:f.write(data)
+          def decrypt(enc,cert,key,unsigned):
+              run('openssl','cms','-decrypt','-binary','-inform','DER','-in',enc,'-recip',cert,'-inkey',key,'-keyform','DER','-out',unsigned)
+          def check_signed(apk,sdk):
+              apk_metadata(apk,sdk)
+              s=run(sdk/'apksigner','verify','--verbose','--print-certs',apk).decode()
+              hashes=re.findall(r'^Signer #\d+ certificate SHA-256 digest: ([0-9a-fA-F]{64})$',s,re.M)
+              check([h.lower() for h in hashes]==[APK_CERT],'Android signer differs from installed generation-2 certificate')
+              check(re.search(r'^Verified using v(?:2|3|3\.1) scheme .*: true$',s,re.M),'signature lacks Android v2+')
+          def verify_previous(root,pub,now):
+              # Hash+key and exact signed fields. No renewal of an already released build.
+              for target,(h,n,build,version) in PREVIOUS.items():
+                  p=root/(target+'.old.cbu');check(regular(p) and p.stat().st_size==n and filehash(p)==h,'previous channels changed; refuse same-build resign/rollback')
+                  raw=p.read_bytes()
+                  parts=raw.split(b'\nsig=')
+                  check(len(parts)==2 and parts[1].endswith(b'\n'),'old signature framing')
+                  sig=parts[1][:-1];der=base64.urlsafe_b64decode(sig+b'='*((-len(sig))%4))
+                  f=pub.parent/'prior-signature.der'; f.write_bytes(der)
+                  run('openssl','dgst','-sha256','-verify',pub,'-signature',f,data=parts[0]+b'\n')
+                  fields=dict(x.split('=',1) for x in parts[0].decode('ascii').splitlines()[1:])
+                  check(fields['target']==target and fields['track']=='beta' and fields['build']==str(build) and fields['version']==version and int(fields['published'])<=now,'unexpected previous beta build')
+          def sign():
+              env_guard()
+              # Load only the same protected build run's outputs, never a user-selected URL/artifact.
+              ev=os.environ
+              check(ev.get('SOURCE_SHA')==SOURCE_SHA and ev.get('BUILD_ATTEMPT')==ev.get('GITHUB_RUN_ATTEMPT'),'build provenance mismatched; re-run all jobs')
+              digest=ev.get('APK_SHA','');encrypted_digest=ev.get('ENCRYPTED_SHA','');size_text=ev.get('APK_SIZE','')
+              check(re.fullmatch('[0-9a-f]{64}',digest) and re.fullmatch('[0-9a-f]{64}',encrypted_digest) and re.fullmatch('[1-9][0-9]{0,7}',size_text),'malformed reviewed build output')
+              size=int(size_text);check(size<=64<<20,'APK size exceeds cap')
+              inp=temp_root()/'clipbridge-sign-input'
+              enc=inp/'unsigned.apk.cms';check(list(inp.iterdir())==[enc] and regular(enc) and 0<enc.stat().st_size<=(64<<20)+65536 and filehash(enc)==encrypted_digest,'encrypted same-run artifact mismatch')
+              root=temp_root()/'clipbridge-sign-tools';sdk=root/'android-15'
+              win_id(root)
+              check(regular(root/SOURCE_PATH) and (root/SOURCE_PATH).stat().st_size==SOURCE_SIZE and filehash(root/SOURCE_PATH)==SOURCE_SHA,'source release bytes changed')
+              # Secrets are mapped only to this audited step, then removed from os.environ before subprocesses.
+              secrets={n:ev.pop(n,'') for n in SECRETS}
+              check(all(secrets.values()),'production-signing environment secrets are incomplete')
+              with tempfile.TemporaryDirectory(dir=temp_root(),prefix='cb-key-') as td:
+                  tmp=Path(td);os.chmod(tmp,0o700)
+                  cert=tmp/'transport-public.pem'; transport_spki=transport_cert(cert)
+                  transport=tmp/'transport.pk8';secret_file(transport,secret_bytes(secrets[SECRETS[5]],16<<10))
+                  check(run('openssl','pkey','-inform','DER','-in',transport,'-pubout','-outform','DER')==transport_spki,'transport key does not match pinned public cert')
+                  unsigned=tmp/'unsigned.apk'; decrypt(enc,cert,transport,unsigned);transport.unlink()
+                  check(regular(unsigned) and unsigned.stat().st_size==size and filehash(unsigned)==digest,'decrypted reviewed APK digest mismatch')
+                  apk_metadata(unsigned,sdk)
+                  check(run(sdk/'apksigner','verify',unsigned,allow_failure=True)!=0,'expected unsigned APK')
+                  pub=tmp/'update-public.pem';pub.write_bytes(PUB)
+                  check(sha(run('openssl','pkey','-pubin','-in',pub,'-pubout','-outform','DER'))==SPKI,'update public pin mismatch')
+                  now=int(time.time());verify_previous(root,pub,now)
+                  update=tmp/'update.pk8';secret_file(update,secret_bytes(secrets[SECRETS[4]],4<<10))
+                  check(sha(run('openssl','pkey','-inform','DER','-in',update,'-pubout','-outform','DER'))==SPKI,'update production key does not match permanent SPKI')
+                  keystore=tmp/'release.p12';secret_file(keystore,secret_bytes(secrets[SECRETS[0]],36<<10))
+                  ksp=tmp/'store.pass';kp=tmp/'key.pass';secret_file(ksp,password(secrets[SECRETS[1]]));secret_file(kp,password(secrets[SECRETS[3]]))
+                  alias=secrets[SECRETS[2]];check(re.fullmatch(r'[A-Za-z0-9][A-Za-z0-9_.-]{0,127}',alias),'invalid Android alias')
+                  # Nothing in this temporary key directory is inside the artifact path. No plaintext credentials are passed as flags.
+                  secrets.clear()
+                  signed_apk=tmp/'ClipBridge-Android.apk'
+                  run(sdk/'apksigner','sign','--ks',keystore,'--ks-type','PKCS12','--ks-pass','file:'+str(ksp),'--key-pass','file:'+str(kp),
+                      '--ks-key-alias',alias,'--v1-signing-enabled','false','--v2-signing-enabled','true','--v3-signing-enabled','true',
+                      '--v4-signing-enabled','false','--out',signed_apk,unsigned)
+                  for p in (keystore,ksp,kp):p.unlink()
+                  check_signed(signed_apk,sdk)
+                  signed_sha=filehash(signed_apk)
+                  pubout=temp_root()/'clipbridge-signed-release';pubout.mkdir(mode=0o700,exist_ok=False)
+                  # Only beta permits 1.8.8. Windows bytes are final reviewed non-Authenticode binaries.
+                  payloads={'android':(signed_apk,16),'windows-x64':(root/'ClipBridge-Windows-x64.exe',10808)}
+                  for target,(artifact,build) in payloads.items():
+                      n=artifact.stat().st_size;digest=filehash(artifact)
+                      body=(f'CBU1\nproduct=clipbridge\ntrack=beta\ntarget={target}\nversion={VER}\nbuild={build}\npublished={now}\nexpires={now+13*86400}\nsize={n}\nsha256={digest}\n').encode('ascii')
+                      signature=run('openssl','dgst','-sha256','-keyform','DER','-sign',update,data=body)
+                      check(8<=len(signature)<=72,'unexpected ECDSA signature encoding')
+                      f=tmp/'check-signature.der';f.write_bytes(signature)
+                      run('openssl','dgst','-sha256','-verify',pub,'-signature',f,data=body)
+                      (pubout/('beta-'+target+'.cbu')).write_bytes(body+b'sig='+base64.urlsafe_b64encode(signature).rstrip(b'=')+b'\n')
+                  update.unlink()
+                  (pubout/signed_apk.name).write_bytes(signed_apk.read_bytes())
+                  for name in (*WINDOWS,SOURCE_PATH):
+                      (pubout/name).write_bytes((root/name).read_bytes())
+                  names=('ClipBridge-Android.apk',*WINDOWS,'beta-windows-x64.cbu','beta-android.cbu',SOURCE_PATH)
+                  (pubout/'SHA256SUMS.txt').write_text(''.join(filehash(pubout/name)+'  '+name+'\n' for name in names),encoding='ascii')
+                  check({p.name for p in pubout.iterdir()}==set(names)|{'SHA256SUMS.txt'},'unexpected public artifact files')
+              print('Verified final reviewed Windows artifacts and beta CBU, newly signed Android APK and beta CBU. No Authenticode signature. Signed APK SHA256 '+signed_sha)
+          if __name__=='__main__':end(sign)
+      - name: Upload only verified public release leaves
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
+        with:
+          name: clipbridge-188-beta-signed-${{ github.run_id }}-${{ github.run_attempt }}
+          path: |
+            ${{ runner.temp }}/clipbridge-signed-release/ClipBridge-Android.apk
+            ${{ runner.temp }}/clipbridge-signed-release/ClipBridge-Windows-x64.exe
+            ${{ runner.temp }}/clipbridge-signed-release/ClipBridge-Windows-1.8.8-x64-Setup.exe
+            ${{ runner.temp }}/clipbridge-signed-release/ClipBridge-Windows-1.8.8-Channels-Portable-UNSIGNED.zip
+            ${{ runner.temp }}/clipbridge-signed-release/beta-windows-x64.cbu
+            ${{ runner.temp }}/clipbridge-signed-release/ClipBridge-1.8.8-Combined-Final-Source.zip
+            ${{ runner.temp }}/clipbridge-signed-release/beta-android.cbu
+            ${{ runner.temp }}/clipbridge-signed-release/SHA256SUMS.txt
+          if-no-files-found: error
+          retention-days: 3
