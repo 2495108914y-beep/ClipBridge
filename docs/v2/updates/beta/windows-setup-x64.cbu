@@ -1,0 +1,11 @@
+CBU1
+product=clipbridge
+track=beta
+target=windows-setup-x64
+version=1.8.9
+build=10809
+published=1798556984
+expires=1799680184
+size=4096647
+sha256=8a8548ddc202279580e7b5cc8e357fe4a4e7e6939152cf8fb592f585d3033dc8
+sig=MEUCIAsHCOXkVrL5KbnRMEm5EunxMIIv-xzbuYWo075mbJR8AiEAq2k94YBKKKOszRPhC6CfSH5yg9CyfaDA2-eQEnuxgN0
