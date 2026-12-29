@@ -1,0 +1,257 @@
+# Dual-platform 1.8.8 beta only. Stable 1.8.6 Windows and 1.8.7 Android remain byte-for-byte intact.
+# After approved production signing, pin exact final public assets and publish v1.8.8-beta.1 as a prerelease (never Latest).
+# Only four beta paths are writable. No stable or legacy paths.
+# Run publish against main. GITHUB_TOKEN pushes do not start branch-sourced Pages builds.
+# After a successful push, re-run the repository's last successful "pages build and deployment"
+# on main (builds its latest commit); when that finishes, run this workflow in verify-live mode.
+# A green publish is NOT live deployment. verify-live checks four new beta and four unchanged stable HTTPS objects.
+name: ClipBridge V2 1.8.8 beta publish and verify
+on:
+  workflow_dispatch:
+    inputs:
+      release_tag:
+        description: Previously reviewed public beta release tag
+        type: choice
+        required: true
+        options: [v1.8.8-beta.1]
+      mode:
+        description: Publish to main, or independently verify the live Pages files
+        type: choice
+        required: true
+        default: verify-live
+        options: [verify-live, publish]
+permissions: {}
+concurrency:
+  group: clipbridge-v2-publish-main
+  cancel-in-progress: false
+jobs:
+  release:
+    if: github.repository == '2495108914y-beep/ClipBridge' && github.ref == 'refs/heads/main'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    permissions:
+      contents: write
+    steps:
+      - name: Check out dispatched main revision (no stored credentials)
+        uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683 # v4.2.2
+        with:
+          ref: ${{ github.sha }}
+          persist-credentials: false
+          lfs: false
+          submodules: false
+      - name: Independently verify the public release and prepare or check four beta files only
+        shell: python
+        env:
+          RELEASE_TAG: ${{ inputs.release_tag }}
+          MODE: ${{ inputs.mode }}
+        run: |
+          import base64, hashlib, json, os, re, shutil, stat, subprocess, tempfile, time
+          from pathlib import Path
+          from urllib.parse import urlsplit
+          from urllib.request import Request, HTTPRedirectHandler, build_opener
+          
+          REPO = '2495108914y-beep/ClipBridge'
+          TAG = 'v1.8.8-beta.1'
+          VER = '1.8.8'
+          SITE = 'https://2495108914y-beep.github.io/ClipBridge'
+          ORIGIN = 'https://github.com/' + REPO
+          PUB = b'''-----BEGIN PUBLIC KEY-----
+          MFkwEwYHKoZIzj0CAQYIKoZIzj0DAQcDQgAE72SljDEJaVt1iFIIuUHpxKE7IXk5
+          z9KYZRWhL9aFhflWKO6lgwX7Qg1V6YbfJEcAIbXpErJtZk1U7FMiwfGbzA==
+          -----END PUBLIC KEY-----
+          '''
+          SPKI = '7042433b522ee096810355f75c328e1f0801ba9747d7ebc52c595b47586ebf81'
+          APK_CERT = '455a558d8d940de3d0e17e4a8bd388dc1189bd71e5884f3cd2dc45a82129903c'
+          TARGETS = {'android': (16,'ClipBridge-Android.apk', 64<<20), 'windows-x64': (10808,'ClipBridge-Windows-x64.exe',128<<20)}
+          TRACKS = ('beta',)
+          STABLE_HOLD = {
+              'docs/v2/releases/stable/10806/ClipBridge-Windows-x64.exe': ('0e56cd2a8609a0a75fbd7ced3bffe3f40280a992201e4d46c3320e639efd663c',8335872),
+              'docs/v2/updates/stable/windows-x64.cbu': ('6758913545606edf29d576d188170c15a86c631db0706a2b2958f2d25a48fe2e',307),
+              'docs/v2/releases/stable/15/ClipBridge-Android.apk': ('7eaee9e89184c19a89ac0466f2d82b62a8b130ab987e6497648d88fe838da7b8',369803),
+              'docs/v2/updates/stable/android.cbu': ('8f89d35d0f3190d1073421f8e49aae99f3bb628347c9cf29561b1db4ccb9ab74',298),
+          }
+          PREDECESSOR = {'android': (15,'1.8.7'), 'windows-x64': (10806,'1.8.6')}
+          NUM = rb'[1-9][0-9]{0,11}'
+          BODY = re.compile(rb'CBU1\nproduct=clipbridge\ntrack=(stable|beta)\ntarget=(windows-x64|android)\nversion=((?:0|[1-9][0-9]{0,3})(?:\.(?:0|[1-9][0-9]{0,3})){2})\nbuild=('+NUM+rb')\npublished=('+NUM+rb')\nexpires=('+NUM+rb')\nsize=('+NUM+rb')\nsha256=([a-f0-9]{64})\nsig=([A-Za-z0-9_-]{11,96})\n')
+          def check(ok, reason):
+              if not ok: raise ValueError(reason)
+          def sha(data): return hashlib.sha256(data).hexdigest()
+          def filehash(p):
+              with p.open('rb') as f: return hashlib.file_digest(f,'sha256').hexdigest()
+          def run(*args, data=None):
+              return subprocess.check_output(args, input=data, stderr=subprocess.PIPE, timeout=120)
+          class Gate(HTTPRedirectHandler):
+              def __init__(self, hosts): self.hosts = hosts
+              def redirect_request(self, req, fp, code, msg, headers, url):
+                  u = urlsplit(url)
+                  check(u.scheme=='https' and u.netloc in self.hosts, 'unexpected CDN redirect')
+                  return super().redirect_request(req, fp, code, msg, headers, url)
+          def fetch(url, out, cap, hosts=()):
+              # No tokens, no local file URLs, no arbitrary destinations; Pages never redirects.
+              req = Request(url, headers={'User-Agent':'ClipBridge-publisher/2','Accept-Encoding':'identity'})
+              with build_opener(Gate(hosts)).open(req, timeout=45) as src, out.open('xb') as f:
+                  check(src.status==200 and src.headers.get('Content-Encoding','identity')=='identity','unexpected HTTP response')
+                  size=0
+                  while chunk:=src.read(min(1024*1024,cap-size+1)):
+                      size+=len(chunk); check(size<=cap,'download exceeded cap'); f.write(chunk)
+                  check(size>0, 'empty download')
+          def release_inputs(tmp):
+              # Do not run until all three post-signing constants have been reviewed and filled.
+              # Public official Release downloads only, with no metadata API or credentials.
+              fixed={
+                  'ClipBridge-Windows-x64.exe': (8412160,'02d30a1b064d004c2f4348d39ca6c825ac9070d2f3a3378bfa39bdf6b01820cb'),
+                  'ClipBridge-Windows-1.8.8-x64-Setup.exe': (4025294,'c6977737f811dce4e34a46272c0f9ff4c8e9dcd7785c9e90983918a2f77475cd'),
+                  'ClipBridge-Windows-1.8.8-Channels-Portable-UNSIGNED.zip': (3470310,'07dbf0fa4ce8f6496c689255156f99f0519ec39ffbb5e69b6d7f2bba0e7dc306'),
+                  'ClipBridge-1.8.8-Combined-Final-Source.zip': (3032106,'a87195d22f5cdc110c1c076b78a712b8e25a60d16c92046ce733cd0947094e30'),
+                  'ClipBridge-Android.apk': (373899,'1285c14ac1f7f45f2f4dd6c9fc125e76e88ca79b752b4655ff7e0d8f538d4666'),
+                  'beta-android.cbu': (297,'70fbfb2831fb702ffe17359a4cc35eebf304df37b306cb7ab4b9721c279409b8'),
+                  'beta-windows-x64.cbu': (305,'3b2511a9b3785289e68f06aa60f2df9e83000db2c8b60897675bb905617d8573'),
+              }
+              check(all(0<size<=128<<20 and re.fullmatch('[0-9a-f]{64}',digest) is not None for size,digest in fixed.values()),'post-signing public release pins not reviewed')
+              for name,(size,digest) in fixed.items():
+                  out=tmp/name;url=ORIGIN+'/releases/download/'+TAG+'/'+name
+                  fetch(url,out,size,{'release-assets.githubusercontent.com','objects.githubusercontent.com','github-releases.githubusercontent.com'})
+                  check(out.stat().st_size==size and filehash(out)==digest,'fixed reviewed asset mismatch: '+name)
+          def windows_id(tmp):
+              import struct,zipfile
+              raw=(tmp/'ClipBridge-Windows-x64.exe').read_bytes()
+              setup=(tmp/'ClipBridge-Windows-1.8.8-x64-Setup.exe').read_bytes()
+              for b in (raw,setup):
+                  check(b[:2]==b'MZ' and b[struct.unpack_from('<I',b,60)[0]:][:6]==bytes.fromhex('504500006486'),'invalid Windows PE/x64')
+              check(b'/v2/updates/' in raw and b'/v2/releases/' in raw and b'1.8.8' in raw and base64.b64encode(PUB) in raw and b'asInvoker' in setup,'incorrect Win build or installer identity')
+              with zipfile.ZipFile(tmp/'ClipBridge-Windows-1.8.8-Channels-Portable-UNSIGNED.zip') as z:
+                  check(len(z.infolist())==18 and len(set(z.namelist()))==18,'unexpected portable contents')
+                  check(all(re.fullmatch(r'(?:ClipBridge.exe|LICENSE|THIRD_PARTY.txt|notices/[a-zA-Z0-9_-]+[.]txt)',n) for n in z.namelist()),'unexpected portable file')
+                  check(sha(z.read('ClipBridge.exe'))==sha(raw),'portable EXE mismatch')
+          def signed(raw, t, p, key, tmp, now=None):
+              check(0<len(raw)<=2048,'manifest size')
+              m=BODY.fullmatch(raw); check(m is not None,'noncanonical CBU1')
+              track,platform,ver,b,pub,exp,size,digest,sig=m.groups()
+              check((track.decode(),platform.decode())==(t,p),'wrong signed channel/platform')
+              build,published,expires,n=map(int,(b,pub,exp,size))
+              check(build<=2100000000 and n<=TARGETS[p][2] and 0<expires-published<=14*86400,'bad signed bounds')
+              if now is not None: check(expires>now and published<=now+300,'manifest expired or future')
+              signature=base64.urlsafe_b64decode(sig+b'='*((-len(sig))%4))
+              check(8<=len(signature)<=72 and base64.urlsafe_b64encode(signature).rstrip(b'=')==sig,'noncanonical signature')
+              sf=tmp/'signature.der'; sf.write_bytes(signature)
+              run('openssl','dgst','-sha256','-verify',str(key),'-signature',str(sf),data=raw[:m.start(9)-4])
+              return (build,published,expires,n,digest.decode(),ver.decode())
+          def apk_id(path):
+              tools=Path(os.environ['ANDROID_HOME'])/'build-tools'/'35.0.0'
+              # Production APK must be cryptographically valid and have exactly the pinned signer.
+              s=run(str(tools/'apksigner'),'verify','--verbose','--print-certs',str(path)).decode()
+              signers=re.findall(r'^Signer #\d+ certificate SHA-256 digest: ([0-9a-fA-F]{64})$',s,re.M)
+              check([i.lower() for i in signers]==[APK_CERT], 'unexpected APK signer(s)')
+              check(re.search(r'^Verified using v(?:2|3|3\.1) scheme .*: true$',s,re.M),'APK v2+ signature required')
+              badging=run(str(tools/'aapt'),'dump','badging',str(path)).splitlines()
+              check(len(badging)>0 and re.match(rb"^package: name='app\.clipbridge\.v2' versionCode='16' versionName='1\.8\.8'(?: |$)",badging[0]),'unexpected APK package/build/version')
+              # Default and all translated application labels must be exactly the restored Chinese name.
+              labels = set()
+              for line in badging:
+                  if line.startswith(b'application-label'):
+                      label = re.fullmatch(rb"application-label(?:-[^:]+)?:'([^']*)'", line)
+                      check(label is not None and label[1] == '剪桥'.encode('utf-8'), 'wrong display name')
+                      labels.add(line.split(b':',1)[0])
+                  if line.startswith(b'launchable-activity:'):
+                      label = re.search(rb" label='([^']*)'", line)
+                      check(label is not None and label[1] in (b'', '剪桥'.encode('utf-8')), 'wrong launcher label')
+              check(b'application-label' in labels,'missing default application label')
+          def safe_path(root, rel):
+              # Reject tracked symlinks, non-directory parents and non-regular targets, even if dangling.
+              path=root
+              for i,part in enumerate(rel.parts):
+                  check(part not in ('','..','.') and not rel.is_absolute(),'unsafe path')
+                  path=path/part
+                  try: mode=path.lstat().st_mode
+                  except FileNotFoundError: continue
+                  check(stat.S_ISREG(mode) if i==len(rel.parts)-1 else stat.S_ISDIR(mode),'unsafe checkout entry: '+str(rel))
+              return path
+          def check_stable(tmp, root):
+              for i,(rel,(digest,size)) in enumerate(STABLE_HOLD.items()):
+                  if root is not None:
+                      f=safe_path(root,Path(rel))
+                  else:
+                      f=tmp/('windows-hold-'+str(i))
+                      fetch(SITE+'/'+Path(rel).relative_to('docs').as_posix(),f,size)
+                  check(f.is_file() and f.stat().st_size==size and filehash(f)==digest,'stable bytes changed: '+rel)
+                  print('Unchanged stable files:',rel)
+          def manifest_path(t,p): return Path('docs','v2','updates',t,p+'.cbu')
+          def payload_path(t,p):
+              b,leaf,_=TARGETS[p]
+              return Path('docs','v2','releases',t,str(b),leaf)
+          def plan(tmp, key, now, root=None):
+              # root=None in live mode: compare the currently served files to independently verified Release inputs.
+              ops={}
+              for p,(b,leaf,cap) in TARGETS.items():
+                  f=tmp/leaf; size=f.stat().st_size; digest=filehash(f)
+                  for t in TRACKS:
+                      mf=tmp/(t+'-'+p+'.cbu'); raw=mf.read_bytes()
+                      n=signed(raw,t,p,key,tmp,now)
+                      check((n[0],n[3],n[4],n[5])==(b,size,digest,VER),'wrong version/build/size/digest: '+str(mf.name))
+                      ar=payload_path(t,p); mr=manifest_path(t,p)
+                      if root is not None:
+                          ex=safe_path(root,ar); em=safe_path(root,mr)
+                          if ex.exists(): check(ex.stat().st_size==size and filehash(ex)==digest,'immutable payload conflict')
+                          check(em.is_file(),'existing beta channel missing')
+                          if em.exists():
+                              check(em.stat().st_size<=2048,'existing manifest too large')
+                              old=signed(em.read_bytes(),t,p,key,tmp)
+                              check((old[0],old[5]) in (PREDECESSOR[p],(b,VER)),'unexpected beta predecessor')
+                              check(n[0]>=old[0] and n[1]>=old[1] and n[2]>=old[2], 'manifest rollback')
+                              if n[0]==old[0]: check(n[3:]==old[3:],'same-build mutation')
+                      ops[ar]=f; ops[mr]=mf
+              check(len(ops)==4,'path collision')
+              return ops
+          def main():
+              check(os.environ.get('RELEASE_TAG')==TAG,'unapproved release tag')
+              check(os.environ.get('GITHUB_REPOSITORY')==REPO and os.environ.get('GITHUB_REF')=='refs/heads/main','wrong repository/branch')
+              mode=os.environ.get('MODE'); check(mode in ('publish','verify-live'),'invalid mode')
+              with tempfile.TemporaryDirectory() as td:
+                  tmp=Path(td); key=tmp/'publisher.pem'; key.write_bytes(PUB)
+                  check(sha(run('openssl','pkey','-pubin','-in',str(key),'-outform','DER'))==SPKI,'incorrect embedded key')
+                  release_inputs(tmp); apk_id(tmp/TARGETS['android'][1]); windows_id(tmp)
+                  root=Path.cwd() if mode=='publish' else None
+                  if root is not None:
+                      check(run('git','status','--porcelain=v1','--untracked-files=all')==b'','unclean checkout')
+                      check(run('git','rev-parse','HEAD').decode().strip()==os.environ['GITHUB_SHA'],'checkout changed since dispatch')
+                  check_stable(tmp,root)
+                  ops=plan(tmp,key,int(time.time()),root)
+                  if mode=='verify-live':
+                      for i,(rel,expected) in enumerate(ops.items()):
+                          out=tmp/('live-'+str(i)); url=SITE+'/'+rel.relative_to('docs').as_posix()
+                          fetch(url,out,expected.stat().st_size)
+                          check(out.stat().st_size==expected.stat().st_size and filehash(out)==filehash(expected),'live content mismatch: '+url)
+                          print('Verified live:',url,filehash(out))
+                      return
+                  for rel,src in ops.items():
+                      d=safe_path(root,rel)
+                      if d.exists() and d.stat().st_size==src.stat().st_size and filehash(d)==filehash(src): continue
+                      d.parent.mkdir(parents=True,exist_ok=True)
+                      # Atomic file replacements in an ephemeral working tree. Public visibility is a single Git commit.
+                      with tempfile.NamedTemporaryFile(dir=d.parent,delete=False) as f, src.open('rb') as r:
+                          shutil.copyfileobj(r,f); staged=f.name
+                      os.chmod(staged,0o644); os.replace(staged,d)
+                  run('git','add','-f','--',*(str(i) for i in ops))
+                  changes=set(run('git','diff','--cached','--name-only','-z').split(b'\0'))-{b''}
+                  check(changes.issubset({str(i).encode() for i in ops}),'unexpected staged path')
+                  if changes:
+                      run('git','-c','user.name=github-actions[bot]','-c','user.email=41898282+github-actions[bot]@users.noreply.github.com','-c','core.hooksPath=/dev/null','commit','-m','Publish verified ClipBridge V2 '+VER+' beta channel files')
+                  print('Prepared:',len(changes),'changed beta files. This is not evidence of Pages deployment.')
+          if __name__=='__main__': main()
+      - name: Push one fast-forward commit, without forcing, using an ephemeral credential
+        if: inputs.mode == 'publish'
+        shell: bash
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          if test "$(git rev-parse HEAD)" = "$GITHUB_SHA"; then
+            echo 'Exact signed publication was already committed; verify the public URLs separately.'
+            exit 0
+          fi
+          test "$(git rev-parse HEAD^)" = "$GITHUB_SHA"
+          test "$(git remote get-url origin)" = "https://github.com/2495108914y-beep/ClipBridge"
+          auth="$(printf 'x-access-token:%s' "$GH_TOKEN" | base64 -w0)"
+          echo "::add-mask::$auth"
+          GIT_CONFIG_COUNT=1 GIT_CONFIG_KEY_0=http.https://github.com/.extraheader GIT_CONFIG_VALUE_0="AUTHORIZATION: basic $auth" git push --no-verify origin HEAD:refs/heads/main
+          echo 'Commit pushed. Re-run Pages build and deployment, then run verify-live.'
