@@ -1,11 +1,40 @@
 # 剪桥 ClipBridge
 
-在 Windows 和 Android 之间同步剪贴板、互传文件，并把电脑声音接到手机。局域网可直连，异地可使用自托管公网中继。Windows 便携运行，不需要虚拟声卡驱动。
+剪桥是一款轻量、开源的 Windows ↔ Android 跨设备协作工具。配对后，可同步剪贴板、互传文件，并将电脑声音传到手机播放。局域网无需注册账号或公共中继，可直接使用。
+
+## 主要功能
+
+- **剪贴板同步**：双向同步文本，传输使用 TLS 加密通道。
+- **文件互传**：传输进度、可配置接收目录和可选快捷接收。
+- **多设备管理**：保存多个已配对设备，选择其中一台进行点对点连接。
+- **电脑声音**：免额外驱动回录到手机；测试版在兼容 Windows 上支持指定应用采集和排除应用。
+- **后台运行**：Windows 开机自启、Android 权限总览和可选增强保活；具体效果仍受系统限制。
+- **在线更新**：稳定版与测试版独立，更新清单使用数字签名校验。
 
 ## 下载
 
-- [最新公开版本](https://github.com/2495108914y-beep/ClipBridge/releases/latest)：Windows 便携包、Android APK、Linux 中继及版本说明。
-- [1.6.0 完整源码](https://github.com/2495108914y-beep/ClipBridge/releases/download/v1.6.0/ClipBridge-Source-1.6.0.zip)：Windows、Android、中继、测试与构建说明。请选择发行附件中的完整源码，而不是 GitHub 自动生成的仓库快照。
-- [剪桥 1.6 使用说明](剪桥1.6使用说明.md)。
+| 平台 | 稳定版 | 测试版 |
+| --- | --- | --- |
+| Windows x64 | [1.8.6 稳定版](https://github.com/2495108914y-beep/ClipBridge/releases/tag/v1.8.6) | [1.8.9 Beta](https://github.com/2495108914y-beep/ClipBridge/releases/tag/v1.8.9-beta.1) |
+| Android | [1.8.7 稳定版](https://github.com/2495108914y-beep/ClipBridge/releases/tag/v1.8.7-android) | [1.8.9 Beta](https://github.com/2495108914y-beep/ClipBridge/releases/tag/v1.8.9-beta.1) |
 
-局域网不依赖外部服务。公网要自行部署中继，传输和配对仍加密。本机明文历史是可选项，默认关闭。仓库和发行附件不包含私钥、配对资料、真实中继配置或用户历史。
+- Windows 优先下载 Setup 安装器；从 1.8.6 或 1.8.8 迁移到 1.8.9 测试版时，请手动运行新版 Setup 覆盖安装，无需手动替换 EXE。便携压缩包作为备用。
+- Android 可下载正式签名 APK，或在应用设置切换通道后检查更新。同一新版包名与签名的正常升级保留数据。
+- 测试版包含尚未充分实机验证的功能，建议日常使用稳定版。发布附件与应用内通道的生效时间可能不同。
+- [全部发行版本及更新说明](https://github.com/2495108914y-beep/ClipBridge/releases)
+
+## 快速开始
+
+1. 在 Windows 和 Android 安装剪桥，将设备连接到同一局域网。
+2. 在电脑端选择添加设备，手机扫描配对码，核对设备并确认。
+3. 选择已配对设备开启同步；按需发送文件或启动电脑声音。
+
+## 网络与隐私
+
+局域网传输在设备之间直接完成，不依赖公共数据中继或云端存储。跨网直连仍为实验功能，不保证所有网络环境可用，不会自动回退到公共中继。私钥、配对资料及真实用户数据不会随源码发布。
+
+## 源码与开发
+
+完整源码、公开签名资料、校验值和构建说明随相应发行附件提供。请从 [1.8.9 测试版](https://github.com/2495108914y-beep/ClipBridge/releases/tag/v1.8.9-beta.1) 下载完整源码 ZIP，而非仅使用 GitHub 自动生成的仓库快照。
+
+项目采用 MIT 开源许可，维护者：Nya。目前支持 Windows 和 Android；macOS、iOS 及可选虚拟声卡尚未发布。
